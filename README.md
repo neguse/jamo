@@ -252,6 +252,7 @@ fcitx5-configtool などで入力メソッド「Jamo」を追加する。IME の
 
 辞書は `$JAMO_DICT` → `~/.local/share/jamo/mozc.dict` → `~/.local/share/jamo/ipadic.dict` の順に探す。
 学習データは `~/.local/share/jamo/user.dat` に保存する。
+辞書が見つからないか開けないときは、Jamo に切り替えたときとキーを打ったときに「Jamo: 辞書が見つかりません (探した場所)」を入力パネルに出し、キーはそのままアプリへ渡す。
 
 ### 操作方法
 

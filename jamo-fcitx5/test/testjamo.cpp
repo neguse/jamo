@@ -52,7 +52,8 @@ struct Harness {
     }
 };
 
-void run(Instance *instance) {
+// keyboard-us と jamo を並べ、入力コンテキストを作って jamo に切り替える
+Harness start(Instance *instance) {
     auto group = instance->inputMethodManager().currentGroup();
     group.inputMethodList().clear();
     group.inputMethodList().push_back(InputMethodGroupItem("keyboard-us"));
@@ -67,6 +68,32 @@ void run(Instance *instance) {
     h.ic()->setCapabilityFlags(CapabilityFlag::Preedit);
     FCITX_ASSERT(h.key(Key("Control+space")));
     FCITX_ASSERT(instance->inputMethod(h.ic()) == "jamo");
+    return h;
+}
+
+// 辞書が無いときは、切り替えたときとキーを打ったときに補助テキストで知らせ、
+// キーはアプリへ通す
+void runWithoutDict(Instance *instance) {
+    Harness h = start(instance);
+    auto aux = [&h] { return h.ic()->inputPanel().auxUp().toString(); };
+    const std::string message = "Jamo: 辞書が見つかりません (" TESTING_BINARY_DIR
+                                "/test/no-such.dict)";
+    FCITX_ASSERT(aux() == message) << aux();
+    h.ic()->inputPanel().reset();
+    FCITX_ASSERT(!h.key(Key(FcitxKey_a)));
+    FCITX_ASSERT(aux() == message) << aux();
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().empty());
+    FCITX_ASSERT(!h.key(Key(FcitxKey_Return)));
+    // 切り替えて離れたら消す
+    FCITX_ASSERT(h.key(Key("Control+space")));
+    FCITX_ASSERT(instance->inputMethod(h.ic()) == "keyboard-us");
+    FCITX_ASSERT(aux().empty()) << aux();
+    h.frontend->call<ITestFrontend::destroyInputContext>(h.uuid);
+}
+
+void run(Instance *instance) {
+    Harness h = start(instance);
+    auto *frontend = h.frontend;
 
     // 空のときの Enter はアプリへ通す
     FCITX_ASSERT(!h.key(Key(FcitxKey_Return)));
@@ -395,12 +422,17 @@ void run(Instance *instance) {
 
 } // namespace
 
-int main() {
-    if (!std::filesystem::exists(TESTING_DICT)) {
+// 引数 --no-dict を付けると、辞書が無いときの動きを確かめる
+int main(int argc, char **argv0) {
+    const bool noDict = argc > 1 && std::string(argv0[1]) == "--no-dict";
+    if (noDict) {
+        setenv("JAMO_DICT", TESTING_BINARY_DIR "/test/no-such.dict", 1);
+    } else if (!std::filesystem::exists(TESTING_DICT)) {
         FCITX_INFO() << "Skipping: dictionary not found " << TESTING_DICT;
         return 77;
+    } else {
+        setenv("JAMO_DICT", TESTING_DICT, 1);
     }
-    setenv("JAMO_DICT", TESTING_DICT, 1);
     // 学習データは実行ごとに空から始める
     std::filesystem::remove_all(TESTING_BINARY_DIR "/test/xdg");
     setenv("XDG_DATA_HOME", TESTING_BINARY_DIR "/test/xdg", 1);
@@ -413,8 +445,8 @@ int main() {
     Log::setLogRule("default=5,jamo=5");
     Instance instance(FCITX_ARRAY_SIZE(argv), argv);
     instance.addonManager().registerDefaultLoader(nullptr);
-    instance.eventDispatcher().schedule([&instance]() {
-        run(&instance);
+    instance.eventDispatcher().schedule([&instance, noDict]() {
+        noDict ? runWithoutDict(&instance) : run(&instance);
         instance.exit();
     });
     instance.exec();

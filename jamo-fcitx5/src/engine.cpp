@@ -173,8 +173,16 @@ public:
         }
     }
 
+    void activate(const InputMethodEntry &,
+                  InputContextEvent &event) override {
+        if (!engine_) {
+            showDictError(event.inputContext());
+        }
+    }
     void keyEvent(const InputMethodEntry &, KeyEvent &event) override {
         if (!engine_) {
+            // 変換できないのでキーはアプリへ通し、理由だけ知らせる
+            showDictError(event.inputContext());
             return;
         }
         event.inputContext()->propertyFor(&factory_)->keyEvent(event);
@@ -182,6 +190,7 @@ public:
     void deactivate(const InputMethodEntry &,
                     InputContextEvent &event) override {
         if (!engine_) {
+            clearPanel(event.inputContext());
             return;
         }
         auto *state = event.inputContext()->propertyFor(&factory_);
@@ -194,6 +203,7 @@ public:
     }
     void reset(const InputMethodEntry &, InputContextEvent &event) override {
         if (!engine_) {
+            clearPanel(event.inputContext());
             return;
         }
         event.inputContext()->propertyFor(&factory_)->commit();
@@ -214,14 +224,25 @@ private:
     void loadEngine() {
         auto dict = findDict();
         if (dict.empty() || !(engine_ = jamo_engine_open(dict.c_str()))) {
-            JAMO_ERROR() << "failed to load dictionary: "
-                         << (dict.empty() ? dataHome() / "mozc.dict" : dict);
+            auto expected = dict.empty() ? dataHome() / "mozc.dict" : dict;
+            JAMO_ERROR() << "failed to load dictionary: " << expected;
+            dictError_ =
+                "Jamo: 辞書が見つかりません (" + expected.string() + ")";
             return;
         }
         JAMO_INFO() << "loaded dictionary " << dict;
         if (fs::exists(userDataPath())) {
             jamo_engine_load_user_data(engine_, userDataPath().c_str());
         }
+    }
+    // 辞書が無いと何を打っても素通しになるので、入力パネルの補助テキストで理由を出す
+    void showDictError(InputContext *ic) {
+        ic->inputPanel().setAuxUp(Text(dictError_));
+        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+    }
+    static void clearPanel(InputContext *ic) {
+        ic->inputPanel().reset();
+        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
     }
     static fs::path userDataPath() { return dataHome() / "user.dat"; }
     void saveUserData() {
@@ -234,6 +255,8 @@ private:
     }
 
     jamo_engine_t *engine_ = nullptr;
+    // 辞書を開けなかったときに出す文 (探した場所つき)
+    std::string dictError_;
     std::chrono::steady_clock::time_point lastSave_;
     FactoryFor<JamoState> factory_{
         [this](InputContext &ic) { return new JamoState(this, &ic); }};
