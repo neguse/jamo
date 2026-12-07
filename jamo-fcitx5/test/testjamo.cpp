@@ -220,6 +220,25 @@ void run(Instance *instance) {
     FCITX_ASSERT(h.key(Key(FcitxKey_Page_Up)));
     FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
 
+    // 変換中に合成を始めない文字 (括弧など) を打つと、確定してからアプリへ通す
+    h.type("kyou");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    h.expect("今日");
+    FCITX_ASSERT(!h.key(Key(FcitxKey_parenleft)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().empty());
+    // Tab も同じ (preedit に制御文字を入れない)
+    h.type("kyou");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    h.expect("今日");
+    FCITX_ASSERT(!h.key(Key(FcitxKey_Tab)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().empty());
+    // 入力中の Tab は preedit に入れない
+    h.type("ka");
+    h.key(Key(FcitxKey_Tab));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "か")
+        << h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+
     // 入力中に IME を切り替えると確定される
     h.expect("にほん");
     h.type("nihon");

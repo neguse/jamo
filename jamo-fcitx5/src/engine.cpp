@@ -292,9 +292,10 @@ bool JamoState::handleInput(const Key &key) {
                key.check(FcitxKey_Page_Up) || key.check(FcitxKey_Page_Down)) {
         // 合成中はアプリのカーソルやスクロールを動かさない
         return true;
-    } else if (uint32_t c = typedChar(key)) {
+    } else if (uint32_t c = typedChar(key); c >= 0x20) {
         jamo_session_feed(session_, c);
     } else {
+        // Tab などの制御文字は preedit に入れない
         return false;
     }
     update();
@@ -342,8 +343,12 @@ bool JamoState::handleConverting(const Key &key) {
         selectCandidate(page * kPageSize + (key.sym() - FcitxKey_1));
         return true;
     } else if (uint32_t c = typedChar(key)) {
-        // 変換中の文字入力は確定して次の入力を始める
+        // 変換中の文字入力は確定する。合成を始める文字なら次の入力を始め、
+        // 括弧や Tab など未入力のとき素通しする文字は、確定に続けてアプリへ渡す
         commit();
+        if (!startsComposition(c)) {
+            return false;
+        }
         lastTransform_ = -1;
         jamo_session_feed(session_, c);
     } else {
