@@ -10,7 +10,10 @@
 //! への参照。接続行列は行デフォルト + 例外 (ビット列 + コスト)。
 
 mod build;
+// 辞書フォーマットの内部定数は C API のヘッダに出さない
+/// cbindgen:ignore
 mod charcode;
+/// cbindgen:ignore
 mod format;
 #[cfg(test)]
 mod tests;
