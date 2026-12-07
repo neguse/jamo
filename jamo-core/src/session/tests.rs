@@ -567,3 +567,45 @@ fn test_commit_prefix_in_input_is_plain_commit() {
     assert_eq!(s.commit_prefix(None), "きょう");
     assert_eq!(s.state(), SessionState::Input);
 }
+
+#[test]
+fn test_backspace_to_empty_leaves_alpha_mode() {
+    let mut s = Session::new();
+    s.feed('R').unwrap();
+    assert!(s.is_alpha());
+    assert_eq!(s.backspace(), Ok(true));
+    assert!(!s.is_alpha()); // 全部消したら英字モードも終わる
+    feed_str(&mut s, "kyou");
+    assert_eq!(s.preedit(), "きょう");
+}
+
+#[test]
+fn test_backspace_keeps_alpha_mode_while_text_remains() {
+    let mut s = Session::new();
+    feed_str(&mut s, "kaR");
+    assert_eq!(s.backspace(), Ok(true));
+    assert!(s.is_alpha()); // か が残っている間は英字モードのまま
+}
+
+#[test]
+fn test_delete_forward_to_empty_leaves_alpha_mode() {
+    let mut s = Session::new();
+    s.feed('R').unwrap();
+    s.set_cursor(0).unwrap();
+    assert_eq!(s.delete_forward(), Ok(true));
+    assert!(!s.is_alpha());
+    feed_str(&mut s, "kyou");
+    assert_eq!(s.preedit(), "きょう");
+}
+
+#[test]
+fn test_convert_kana_then_alpha_converts_kana_and_keeps_word() {
+    let dict = HashMapDict::test_dict();
+    let mut s = Session::new();
+    feed_str(&mut s, "kyouRust");
+    assert_eq!(s.preedit(), "きょうRust");
+    s.convert(&dict, &SimpleConnectionCost, 5, None).unwrap();
+    assert_eq!(s.preedit(), "今日Rust");
+    // Rust は 1 文字ずつの文節に割れない
+    assert!(s.clauses().iter().any(|c| c.yomi.ends_with("Rust")));
+}

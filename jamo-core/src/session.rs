@@ -12,6 +12,7 @@
 //!
 //! 大文字 (Shift+英字) を入力すると確定まで英字モードになり、以後の文字は
 //! ローマ字変換せずそのまま preedit に入る (mozc の一時英字モード準拠)。
+//! preedit を消して空にしたときも英字モードは終わる。
 //! `transform` は preedit 全体をカタカナ/ひらがな/半角英字/全角英字にした
 //! 1 文節の Converting 状態を作る (F7/F10/Ctrl+I 等のキーに割り当てる想定)。
 
@@ -224,8 +225,17 @@ impl Session {
                 self.cursor = start;
             }
         }
+        self.leave_alpha_if_empty();
         self.resume_pending();
         Ok(true)
+    }
+
+    /// preedit が空になったら一時英字モードを終える
+    /// (誤って打った大文字を消したあと、かな入力に戻れるように)
+    fn leave_alpha_if_empty(&mut self) {
+        if self.kana.is_empty() && self.romaji.pending().is_empty() {
+            self.alpha = false;
+        }
     }
 
     /// 綴りが続かず英字のまま確定した文字が末尾に出てきたら、未確定ローマ字に戻す
@@ -250,6 +260,7 @@ impl Session {
         };
         self.kana
             .replace_range(self.cursor..self.cursor + ch.len_utf8(), "");
+        self.leave_alpha_if_empty();
         Ok(true)
     }
 
@@ -335,7 +346,9 @@ impl Session {
         if self.kana.is_empty() {
             return Err(SessionError::EmptyInput);
         }
-        if self.alpha {
+        // 英字だけなら幅・大小文字の候補を出す。かなの後ろに英字を打ったときは
+        // かなを変換し、英字列はラティスが 1 語として扱う
+        if self.alpha && self.kana.is_ascii() {
             self.convert_alpha();
             return Ok(());
         }
