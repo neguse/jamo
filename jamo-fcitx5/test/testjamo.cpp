@@ -138,11 +138,45 @@ void run(Instance *instance) {
     FCITX_ASSERT(list && list->size() >= 2);
     FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() ==
                  list->candidate(1).text().toString());
+    // 文節が 1 つなら、数字キーで選んだ候補をそのまま確定する
     auto first = list->candidate(0).text().toString();
     h.expect(first);
     FCITX_ASSERT(h.key(Key(FcitxKey_1)));
-    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == first);
-    FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().empty());
+
+    // 後ろに文節があれば、選んで一覧を閉じ、次の文節へ進む。最後の文節で選ぶと確定する
+    h.type("kyouhaiitenkidesune");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    auto firstClause = h.focused();
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.focused() != firstClause);
+    FCITX_ASSERT(h.key(Key(FcitxKey_1)));
+    FCITX_ASSERT(!h.ic()->inputPanel().candidateList());
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() ==
+                 "今日はいい天気ですね")
+        << h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.focused() != firstClause && !h.focused().empty());
+    for (int i = 0; i < 10; i++) {
+        FCITX_ASSERT(h.key(Key(FcitxKey_Right)));
+    }
+    FCITX_ASSERT(h.key(Key(FcitxKey_Down)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Up)));
+    FCITX_ASSERT(h.ic()->inputPanel().candidateList());
+    h.expect("今日はいい天気ですね");
+    FCITX_ASSERT(h.key(Key(FcitxKey_1)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().empty());
+
+    // 一覧のページにある候補より大きい数字は、何もせずに受け取る
+    h.type("Rust");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list && list->size() == 4) << list->size();
+    FCITX_ASSERT(h.key(Key(FcitxKey_9)));
+    FCITX_ASSERT(h.ic()->inputPanel().candidateList());
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "Ｒｕｓｔ");
+    h.expect("rust");
+    FCITX_ASSERT(h.key(Key(FcitxKey_3)));
 
     // 文節移動で一覧を閉じる
     h.type("kyouhaiitenkidesune");

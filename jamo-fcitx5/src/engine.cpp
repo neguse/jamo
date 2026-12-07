@@ -351,6 +351,7 @@ bool JamoState::handleConverting(const Key &key) {
     } else if (listShown_ && key.sym() >= FcitxKey_1 &&
                key.sym() <= FcitxKey_9 &&
                !key.states().testAny(KeyState::SimpleMask)) {
+        // 一覧の今のページの番号。ページに無い番号は何もしない
         int page = jamo_session_selected(session_, focus) / kPageSize;
         selectCandidate(page * kPageSize + (key.sym() - FcitxKey_1));
         return true;
@@ -393,10 +394,19 @@ void JamoState::movePage(int delta) {
     }
 }
 
+// 一覧から候補を選ぶ (数字キー、クリック)。一覧を閉じ、後ろに文節があれば次の文節へ
+// 進み、最後の文節なら確定する。候補が無い番号なら何もしない
 void JamoState::selectCandidate(int index) {
     auto focus = static_cast<uint32_t>(jamo_session_focus(session_));
-    if (jamo_session_select(session_, focus, index) == JAMO_OK) {
+    if (jamo_session_select(session_, focus, index) != JAMO_OK) {
+        return;
+    }
+    listShown_ = false;
+    if (static_cast<int32_t>(focus) + 1 < jamo_session_clause_count(session_)) {
+        jamo_session_set_focus(session_, focus + 1);
         update();
+    } else {
+        commit();
     }
 }
 
