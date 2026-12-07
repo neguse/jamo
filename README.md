@@ -17,59 +17,45 @@
 ### 前提条件
 
 - Rust (edition 2024)
-- IPAdic 辞書データ: `./scripts/fetch-ipadic.sh` で `data/ipadic/` に取得
+- curl (辞書データの取得に使う)
 
-### ビルド
+### 辞書を用意してビルド
+
+推奨の mozc 辞書 (Top-1 96.4%) を取得して辞書バイナリを作る。初回のみ。
 
 ```bash
-cargo build --release
+scripts/fetch-mozc.sh
+cargo run --release -- dict build --dict data/mozc -o data/mozc.dict
 ```
+
+ほかの辞書 (IPAdic、NEologd などのマージ) は [辞書](#辞書-mozc-dictionary_oss-推奨) を参照。
 
 ### CLI で変換
 
 ```bash
-# 辞書バイナリを構築 (初回のみ)
-cargo run -- dict build -o data/ipadic.dict
-
 # かな漢字変換
-cargo run -- convert きょうはいいてんきですね
+cargo run --release -- convert きょうはいいてんきですね
 # → 今日はいい天気ですね
 
 # 逆変換 (漢字かな交じり → 読み)。--json で語の区切りと語ごとの読みも出す
-cargo run -- reading 東京に行きたい
+cargo run --release -- reading 東京に行きたい
 # → とうきょうにいきたい
 
 # 変換の文節と各文節の候補 (JSON、1 入力 1 行)。入力はキーを打つのと同じくローマ字かかな
-cargo run -- candidates -n 9 toukyouniikitai
+cargo run --release -- candidates -n 9 toukyouniikitai
 # → {"clauses":[{"candidates":["東京に",...],"yomi":"とうきょうに"},...],"input":"toukyouniikitai"}
 ```
 
 ### HTTP サーバー
 
 ```bash
-cargo run -- serve --port 8080
+cargo run --release -- serve --port 8080
 
 # 変換
 curl 'http://localhost:8080/convert?q=きょうはいいてんきですね'
 
 # 予測変換
 curl 'http://localhost:8080/predict?q=きょう'
-```
-
-### 辞書マージ (NEologd 等)
-
-```bash
-# ベース辞書 + 追加 CSV をマージ
-cargo run -- dict merge --base data/ipadic --extra path/to/neologd/ -o data/merged.dict
-
-# 複数の追加ソースも可能
-cargo run -- dict merge --base data/ipadic --extra extra1.csv --extra extra2/ -o merged.dict
-```
-
-追加 CSV は IPAdic と同じ形式 (13フィールド、カンマ区切り):
-
-```
-表層形,左文脈ID,右文脈ID,コスト,品詞,品詞細分類1,品詞細分類2,品詞細分類3,活用型,活用形,原形,読み,発音
 ```
 
 ## HTTP API
@@ -114,6 +100,31 @@ cargo run -p jamo-cli --release -- dict build --dict data/mozc -o data/mozc.dict
 mozc 辞書データのライセンスは IPAdic license + BSD-3-Clause (mozc) + Okinawa dictionary
 license (詳細は取得される `data/mozc/README.txt` と `data/mozc/LICENSE`)。辞書バイナリを配布する場合は
 これらの帰属表示を同梱すること。
+
+### IPAdic
+
+mozc 辞書を使えないときの代わり。変換用の単語コストではないので精度は mozc 辞書に大きく劣る (Top-1 48.1%)。
+
+```bash
+scripts/fetch-ipadic.sh
+cargo run --release -- dict build --dict data/ipadic -o data/ipadic.dict
+```
+
+### 辞書マージ (NEologd 等)
+
+```bash
+# ベース辞書 + 追加 CSV をマージ
+cargo run -- dict merge --base data/ipadic --extra path/to/neologd/ -o data/merged.dict
+
+# 複数の追加ソースも可能
+cargo run -- dict merge --base data/ipadic --extra extra1.csv --extra extra2/ -o merged.dict
+```
+
+追加 CSV は IPAdic と同じ形式 (13フィールド、カンマ区切り):
+
+```
+表層形,左文脈ID,右文脈ID,コスト,品詞,品詞細分類1,品詞細分類2,品詞細分類3,活用型,活用形,原形,読み,発音
+```
 
 ## C API
 
