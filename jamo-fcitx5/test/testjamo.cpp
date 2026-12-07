@@ -239,6 +239,12 @@ void run(Instance *instance) {
         << h.ic()->inputPanel().clientPreedit().toString();
     FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
 
+    // F10 は打った綴りに戻す (かなからの逆変換の kat にしない)
+    h.expect("cat");
+    h.type("cat");
+    FCITX_ASSERT(h.key(Key(FcitxKey_F10)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
+
     // 入力中に IME を切り替えると確定される
     h.expect("にほん");
     h.type("nihon");
