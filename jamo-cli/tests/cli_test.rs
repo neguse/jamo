@@ -255,3 +255,123 @@ fn test_cli_unknown_command_fails() {
     assert_eq!(code, Some(1));
     assert!(stderr.contains("Unknown command: nosuch"), "{stderr}");
 }
+
+/// 空の作業 dir を作り、今日 だけの辞書バイナリを `dict` (作業 dir からの相対パス) に置く
+fn work_dir_with_mini_dict(name: &str, dict: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("jamo_cli_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("mini.csv"),
+        "今日,0,0,3000,名詞,一般,*,*,*,*,今日,キョウ,キョウ\n",
+    )
+    .unwrap();
+    std::fs::write(src.join("matrix.def"), "1 1\n0 0 0\n").unwrap();
+    let out = dir.join(dict);
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_jamo-cli"))
+        .args(["dict", "build", "--dict"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .expect("failed to run dict build");
+    assert!(build.status.success(), "dict build failed: {build:?}");
+    dir
+}
+
+/// リポジトリの外 (辞書の無い作業 dir) で、辞書に関わる環境変数を消して実行するコマンド
+fn jamo_outside_repo(dir: &std::path::Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_jamo-cli"));
+    command
+        .current_dir(dir.join("src"))
+        .env_remove("JAMO_DICT")
+        .env_remove("XDG_DATA_HOME")
+        .env("HOME", dir.join("no-home"));
+    command
+}
+
+fn stdout_of(command: &mut Command) -> String {
+    let output = command.output().expect("failed to execute jamo-cli");
+    assert!(output.status.success(), "jamo-cli failed: {output:?}");
+    String::from_utf8(output.stdout).expect("invalid utf8")
+}
+
+#[test]
+fn test_cli_dict_from_jamo_dict_env() {
+    let dir = work_dir_with_mini_dict("env", "elsewhere/mini.dict");
+    let out = stdout_of(
+        jamo_outside_repo(&dir)
+            .env("JAMO_DICT", dir.join("elsewhere/mini.dict"))
+            .args(["convert", "きょう"]),
+    );
+    assert_eq!(out, "今日\n");
+
+    // 無い辞書を指していたら、ほかを探さずに失敗する
+    let output = jamo_outside_repo(&dir)
+        .env("JAMO_DICT", dir.join("elsewhere/none.dict"))
+        .env("XDG_DATA_HOME", dir.join("elsewhere"))
+        .args(["convert", "きょう"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("none.dict"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_cli_dict_from_xdg_data_home() {
+    let dir = work_dir_with_mini_dict("xdg", "xdg/jamo/mozc.dict");
+    let out = stdout_of(
+        jamo_outside_repo(&dir)
+            .env("XDG_DATA_HOME", dir.join("xdg"))
+            .args(["convert", "きょう"]),
+    );
+    assert_eq!(out, "今日\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_cli_dict_from_home_local_share() {
+    let dir = work_dir_with_mini_dict("home", "home/.local/share/jamo/ipadic.dict");
+    let out = stdout_of(
+        jamo_outside_repo(&dir)
+            .env("HOME", dir.join("home"))
+            .args(["convert", "きょう"]),
+    );
+    assert_eq!(out, "今日\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_cli_dict_flag_wins_over_env() {
+    let dir = work_dir_with_mini_dict("flag", "elsewhere/mini.dict");
+    let out = stdout_of(
+        jamo_outside_repo(&dir)
+            .env("JAMO_DICT", dir.join("elsewhere/none.dict"))
+            .args(["convert", "--dict"])
+            .arg(dir.join("elsewhere/mini.dict"))
+            .arg("きょう"),
+    );
+    assert_eq!(out, "今日\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_cli_no_dict_hints_where_to_put_it() {
+    let dir = work_dir_with_mini_dict("none", "unused/mini.dict");
+    let output = jamo_outside_repo(&dir)
+        .current_dir(dir.join("unused"))
+        .args(["convert", "きょう"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("no dictionary available"), "{stderr}");
+    for hint in ["--dict", "JAMO_DICT", "jamo/mozc.dict", "fetch-mozc.sh"] {
+        assert!(stderr.contains(hint), "{hint}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

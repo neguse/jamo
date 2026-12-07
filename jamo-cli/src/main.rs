@@ -1,5 +1,5 @@
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -164,47 +164,76 @@ fn open_binary(path: &Path) -> BinDict {
     })
 }
 
+/// 指定された辞書 (--dict か $JAMO_DICT) を開く。拡張子を .dict にしたバイナリがあれば
+/// それを、なければ辞書ソースのディレクトリとして読む。どちらも無ければ失敗する
+fn open_named_dict(path: &str) -> BinDict {
+    let bin_path = Path::new(path).with_extension("dict");
+    if bin_path.exists() {
+        open_binary(&bin_path)
+    } else if Path::new(path).is_dir() {
+        build_source_dir(Path::new(path))
+    } else {
+        eprintln!("Error: dictionary not found: {path}");
+        std::process::exit(1);
+    }
+}
+
+/// インストールした辞書を置くディレクトリ (fcitx5 アドオンと同じ場所)
+fn data_home() -> Option<PathBuf> {
+    match env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        Some(xdg) => Some(PathBuf::from(xdg).join("jamo")),
+        None => env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| PathBuf::from(home).join(".local/share/jamo")),
+    }
+}
+
+/// 辞書を探して開く。順に: --dict、$JAMO_DICT、カレントからの data/ のバイナリ、
+/// データホームのバイナリ、カレントからの data/ の辞書ソース。
+/// 同じ場所では mozc 辞書を IPAdic より先に見る
 fn load_dict(dict_path: Option<&str>) -> Arc<BinDict> {
     let start = Instant::now();
+    let dict = find_dict(dict_path);
+    eprintln!("Loaded in {:.2}s", start.elapsed().as_secs_f64());
+    Arc::new(dict)
+}
 
-    // バイナリ辞書を優先
-    if let Some(path) = dict_path {
-        let bin_path = Path::new(path).with_extension("dict");
-        let dict = if bin_path.exists() {
-            open_binary(&bin_path)
-        } else {
-            build_source_dir(Path::new(path))
-        };
-        eprintln!("Loaded in {:.2}s", start.elapsed().as_secs_f64());
-        return Arc::new(dict);
+fn find_dict(dict_path: Option<&str>) -> BinDict {
+    let from_env = env::var("JAMO_DICT").ok().filter(|v| !v.is_empty());
+    if let Some(path) = dict_path.or(from_env.as_deref()) {
+        return open_named_dict(path);
     }
 
-    // デフォルトパスを試す (バイナリ優先、mozc 辞書があればそちらを優先)
-    let bin_candidates = [
-        "data/mozc.dict",
-        "../data/mozc.dict",
-        "data/ipadic.dict",
-        "../data/ipadic.dict",
-    ];
-    for p in bin_candidates {
-        if Path::new(p).exists() {
-            let dict = open_binary(Path::new(p));
-            eprintln!("Loaded in {:.2}s", start.elapsed().as_secs_f64());
-            return Arc::new(dict);
-        }
+    const NAMES: [&str; 2] = ["mozc", "ipadic"];
+    let local: Vec<PathBuf> = NAMES
+        .iter()
+        .flat_map(|name| [format!("data/{name}"), format!("../data/{name}")])
+        .map(PathBuf::from)
+        .collect();
+    let installed: Vec<PathBuf> = data_home()
+        .into_iter()
+        .flat_map(|home| NAMES.map(|name| home.join(name)))
+        .collect();
+    let binaries: Vec<PathBuf> = local
+        .iter()
+        .chain(&installed)
+        .map(|p| p.with_extension("dict"))
+        .collect();
+    if let Some(path) = binaries.iter().find(|p| p.exists()) {
+        return open_binary(path);
     }
-
-    let candidates = ["data/mozc", "../data/mozc", "data/ipadic", "../data/ipadic"];
-    for p in candidates {
-        if Path::new(p).exists() {
-            let dict = Arc::new(build_source_dir(Path::new(p)));
-            eprintln!("Loaded in {:.2}s", start.elapsed().as_secs_f64());
-            return dict;
-        }
+    if let Some(dir) = local.iter().find(|p| p.exists()) {
+        return build_source_dir(dir);
     }
 
     eprintln!("Error: no dictionary available");
-    eprintln!("Hint: download IPAdic to data/ipadic/ or use --dict <path>");
+    eprintln!("Hint: pass --dict <path>, set $JAMO_DICT, or put a dictionary at one of:");
+    for path in &binaries {
+        eprintln!("  {}", path.display());
+    }
+    eprintln!(
+        "Build one with: scripts/fetch-mozc.sh && jamo dict build --dict data/mozc -o data/mozc.dict"
+    );
     std::process::exit(1);
 }
 

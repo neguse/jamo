@@ -30,6 +30,9 @@ cargo run --release -- dict build --dict data/mozc -o data/mozc.dict
 
 ほかの辞書 (IPAdic、NEologd などのマージ) は [辞書](#辞書-mozc-dictionary_oss-推奨) を参照。
 
+CLI は辞書を `--dict <path>` → `$JAMO_DICT` → カレントディレクトリの `data/mozc.dict`、`data/ipadic.dict` → `$XDG_DATA_HOME/jamo/` (未設定なら `~/.local/share/jamo/`) の `mozc.dict`、`ipadic.dict` の順に探す。
+リポジトリの外で使うときは、辞書を `~/.local/share/jamo/mozc.dict` に置く (fcitx5 アドオンと同じ場所)。
+
 ### CLI で変換
 
 ```bash
@@ -203,7 +206,7 @@ target\release\jamo-cli.exe serve --ime --dict data\ipadic.dict
 
 4. Windows の設定 → 時刻と言語 → 言語 → 日本語 → キーボード で「Jamo」を選択。
 
-`--dict` を省くと、カレントディレクトリからの相対パス `data/mozc.dict` → `data/ipadic.dict` の順に辞書を探す。
+`--dict` を省くと、`$JAMO_DICT` → カレントディレクトリからの相対パス `data/mozc.dict`、`data/ipadic.dict` → データホーム (`$XDG_DATA_HOME/jamo/`、`$HOME/.local/share/jamo/`) の順に辞書を探す。
 DLL は未接続なら要求のたびに接続を試みるので、サーバーは IME を選んだ後に起動してもよい。
 
 ### アンインストール
