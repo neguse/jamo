@@ -162,6 +162,32 @@ void run(Instance *instance) {
     h.type("a");
     FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
 
+    // 入力中の Shift+Space / Shift+変換 は変換を始める (読みに空白を入れない)
+    h.type("kyou");
+    FCITX_ASSERT(h.key(Key("Shift+space")));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "今日")
+        << h.ic()->inputPanel().clientPreedit().toString();
+    // 変換中の Shift+Space / Shift+変換 は前の候補へ戻る
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list && list->size() >= 3);
+    auto second = list->candidate(1).text().toString();
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == second);
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.key(Key("Shift+space")));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == second)
+        << h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Henkan, KeyState::Shift)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "今日")
+        << h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    h.type("ha");
+    FCITX_ASSERT(h.key(Key(FcitxKey_Henkan, KeyState::Shift)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "今日は")
+        << h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+
     // 入力中に IME を切り替えると確定される
     h.expect("にほん");
     h.type("nihon");

@@ -68,6 +68,12 @@ bool startsComposition(uint32_t c) {
                                          std::string_view::npos;
 }
 
+// 変換キー (Space / 変換)。Shift は呼び出し側で見分ける
+bool isConvertKey(const Key &key, KeyStates states = {}) {
+    return key.check(FcitxKey_space, states) ||
+           key.check(FcitxKey_Henkan, states);
+}
+
 // 修飾キー (Ctrl/Alt/Super) なしで打たれた文字。文字でなければ 0
 uint32_t typedChar(const Key &key) {
     if (key.states().testAny(
@@ -256,7 +262,8 @@ bool JamoState::handleTransform(const Key &key) {
 }
 
 bool JamoState::handleInput(const Key &key) {
-    if (key.check(FcitxKey_space) || key.check(FcitxKey_Henkan)) {
+    // Shift を押したままの Space も変換にする (空白として読みに入れない)
+    if (isConvertKey(key) || isConvertKey(key, KeyState::Shift)) {
         jamo_session_convert(session_, kNBest);
         listShown_ = false;
     } else if (key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter)) {
@@ -296,10 +303,9 @@ bool JamoState::handleConverting(const Key &key) {
     if (key.check(FcitxKey_Down, KeyState::Ctrl)) {
         commitString(str(jamo_session_commit_prefix(session_)));
         listShown_ = false;
-    } else if (key.check(FcitxKey_space) || key.check(FcitxKey_Henkan) ||
-               key.check(FcitxKey_Down)) {
+    } else if (isConvertKey(key) || key.check(FcitxKey_Down)) {
         moveCandidate(1);
-    } else if (key.check(FcitxKey_Up)) {
+    } else if (isConvertKey(key, KeyState::Shift) || key.check(FcitxKey_Up)) {
         moveCandidate(-1);
     } else if (key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter)) {
         commit();
