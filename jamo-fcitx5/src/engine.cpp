@@ -30,9 +30,10 @@ FCITX_DEFINE_LOG_CATEGORY(jamo_log, "jamo");
 #define JAMO_INFO() FCITX_LOGC(jamo_log, Info)
 #define JAMO_ERROR() FCITX_LOGC(jamo_log, Error)
 
-// 文節ごとの候補数 (辞書候補の上限)、候補一覧の 1 ページ件数
-constexpr uint32_t kNBest = 9;
+// 候補一覧の 1 ページ件数、文節ごとの候補数 (辞書候補の上限。同音語の多い読みでも
+// 2 ページ目以降から選べるだけ取る)
 constexpr int kPageSize = 9;
+constexpr uint32_t kNBest = kPageSize * 5;
 constexpr auto kSaveInterval = std::chrono::seconds(30);
 
 namespace fs = std::filesystem;
@@ -104,6 +105,7 @@ private:
     bool handleInput(const Key &key);
     bool handleConverting(const Key &key);
     void moveCandidate(int delta);
+    void movePage(int delta);
     void commitString(const std::string &text);
     void update();
 
@@ -286,7 +288,9 @@ bool JamoState::handleInput(const Key &key) {
         jamo_session_set_cursor(session_, 0);
     } else if (key.check(FcitxKey_End)) {
         jamo_session_set_cursor(session_, UINT32_MAX);
-    } else if (key.check(FcitxKey_Up) || key.check(FcitxKey_Down)) {
+    } else if (key.check(FcitxKey_Up) || key.check(FcitxKey_Down) ||
+               key.check(FcitxKey_Page_Up) || key.check(FcitxKey_Page_Down)) {
+        // 合成中はアプリのカーソルやスクロールを動かさない
         return true;
     } else if (uint32_t c = typedChar(key)) {
         jamo_session_feed(session_, c);
@@ -307,6 +311,11 @@ bool JamoState::handleConverting(const Key &key) {
         moveCandidate(1);
     } else if (isConvertKey(key, KeyState::Shift) || key.check(FcitxKey_Up)) {
         moveCandidate(-1);
+    } else if (key.check(FcitxKey_Page_Down)) {
+        // FcitxKey_Next / FcitxKey_Prior は Page_Down / Page_Up と同じ keysym
+        movePage(1);
+    } else if (key.check(FcitxKey_Page_Up)) {
+        movePage(-1);
     } else if (key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter)) {
         commit();
         return true;
@@ -351,6 +360,19 @@ void JamoState::moveCandidate(int delta) {
     if (n > 0) {
         int next = (jamo_session_selected(session_, focus) + delta + n) % n;
         jamo_session_select(session_, focus, next);
+    }
+}
+
+// 前後のページの先頭の候補へ動く (端では反対の端へ回る)
+void JamoState::movePage(int delta) {
+    listShown_ = true;
+    auto focus = static_cast<uint32_t>(jamo_session_focus(session_));
+    int n = jamo_session_candidate_count(session_, focus);
+    if (n > 0) {
+        int pages = (n + kPageSize - 1) / kPageSize;
+        int page = jamo_session_selected(session_, focus) / kPageSize;
+        jamo_session_select(session_, focus,
+                            (page + delta + pages) % pages * kPageSize);
     }
 }
 

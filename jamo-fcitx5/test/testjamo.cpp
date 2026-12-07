@@ -188,6 +188,38 @@ void run(Instance *instance) {
     FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
     FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
 
+    // 同音語の多い読みは 2 ページ目以降の候補も選べる。PageDown / PageUp は
+    // 一覧を出してページ単位で動き、アプリへは渡さない
+    h.type("kou");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(!h.ic()->inputPanel().candidateList());
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Down)));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list && list->toBulk());
+    FCITX_ASSERT(list->toBulk()->totalSize() > 18) << list->toBulk()->totalSize();
+    FCITX_ASSERT(list->toPageable()->currentPage() == 1);
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() ==
+                 list->toBulk()->candidateFromAll(9).text().toString());
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Down)));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list->toPageable()->currentPage() == 2);
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Up)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Up)));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list->toPageable()->currentPage() == 0);
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() ==
+                 list->toBulk()->candidateFromAll(0).text().toString());
+    // 先頭ページの PageUp は最後のページへ回る
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Up)));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list->toPageable()->currentPage() ==
+                 list->toPageable()->totalPages() - 1);
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    // 入力中の PageDown / PageUp もアプリへ渡さない
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Down)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Up)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+
     // 入力中に IME を切り替えると確定される
     h.expect("にほん");
     h.type("nihon");

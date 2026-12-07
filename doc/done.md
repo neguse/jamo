@@ -759,3 +759,12 @@
 - よかったこと: 変換キーの判定を 1 つの関数にまとめ、Shift の有無は呼び出し側が渡す形にしたので、入力中と変換中で同じ判定を使える
 - 判断: 本家 mozc の MS-IME 式キーマップ (ms-ime.tsv) と同じく、Conversion の Shift+Space / Shift+Henkan は ConvertPrev にする。Shift を文字キーの判定から外す案は、大文字と記号が打てなくなるので取らない。未入力のときの Shift+Space は今までどおりアプリへ渡す
 - 残課題: なし
+
+### fcitx5 の候補数の拡大と PageUp / PageDown (T202) ✓ (2026-12-08)
+- やったこと:
+    - 文節ごとの候補を 9 件しか取らず、一覧が常に 1 ページだったので、同音語の多い読み (こう など) で 10 番目以降の字を選べなかった。候補数を 45 (9 件 × 5 ページ) にした
+    - 変換中の PageDown / PageUp を受け取らずアプリへ渡していた (裏のアプリがスクロールする)。一覧を出して前後のページの先頭の候補へ動くようにした。入力中の PageDown / PageUp も ↑/↓ と同じく受け取るだけにした
+- 変更したファイル: jamo-fcitx5/src/engine.cpp, jamo-fcitx5/test/testjamo.cpp, README.md, doc/tasks.md, doc/current.md, doc/done.md
+- よかったこと: 一覧のページは選択中の候補から決めている (selected / kPageSize) ので、ページ移動は「次のページの先頭を選ぶ」だけで済み、ページの状態を別に持たなくてよい
+- 判断: 候補数はページ件数の倍数で持つ (kPageSize * 5)。44 文字の文を 200 回変換して 1 文あたり 493 us (9 候補) → 603 us (45 候補) で、キー 1 打の中では見えない。ページの端では反対の端へ回る (Space での候補移動が末尾から先頭へ回るのと揃える)。FcitxKey_Next / FcitxKey_Prior は Page_Down / Page_Up と同じ keysym なので判定は 1 つ
+- 残課題: 45 件を超える同音語は出ない。候補を必要になったページの分だけ取る形にすれば上限を無くせる
