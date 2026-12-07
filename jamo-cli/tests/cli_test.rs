@@ -375,3 +375,45 @@ fn test_cli_no_dict_hints_where_to_put_it() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_cli_convert_multiple_texts() {
+    let dir = work_dir_with_mini_dict("multi", "mini.dict");
+    let out = stdout_of(
+        jamo_outside_repo(&dir)
+            .env("JAMO_DICT", dir.join("mini.dict"))
+            .args(["convert", "きょう", "きょうきょう"]),
+    );
+    assert_eq!(out, "今日\n今日今日\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_cli_convert_reads_lines_from_piped_stdin() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = work_dir_with_mini_dict("stdin", "mini.dict");
+    let mut child = jamo_outside_repo(&dir)
+        .env("JAMO_DICT", dir.join("mini.dict"))
+        .arg("convert")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to execute jamo-cli");
+    // 空行は空行のまま返し、行の数を保つ。最後の行に改行が無くても変換する
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all("きょう\n\nきょうきょう\r\nきょう".as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "jamo-cli failed: {output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "今日\n\n今日今日\n今日\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

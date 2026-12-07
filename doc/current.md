@@ -20,7 +20,7 @@
 | 11 | 完了 | Linux IME (fcitx5): T170 アドオン + E2E (CI は Arch コンテナ)、T171 Omarchy 実機導入 |
 | 12 | 完了 | 本家 mozc との比較: T180 bench-engines.py (IPC で mozc_server を駆動)、T181 文節境界ペナルティ (boundary.def)、T182 記号の全角/半角候補、T183 文節伸縮で文節を増やす |
 | 13 | 進行中 | 決まった文字列を IME で打つ: T190 逆変換 (`jamo-cli reading`)、T191 変換候補の確認 (`jamo-cli candidates`)、T192 文節の中の語の区切りが違う候補 |
-| 14 | 進行中 | 使い勝手 (初めて使う人が引っかかる所を無くす): T200-T211 完了 |
+| 14 | 進行中 | 使い勝手 (初めて使う人が引っかかる所を無くす): T200-T212 完了 |
 
 ## ゴール (2026-10-01): mozc より省メモリ・高速で、精度は同等以上
 
@@ -54,6 +54,7 @@ fcitx5 の合成中は Ctrl+H / D / B / F / A / E / N / G / M / J を BackSpace 
 fcitx5 で辞書が見つからないか開けないときは、切り替えたときとキーを打ったときに入力パネルの補助テキストで「Jamo: 辞書が見つかりません (探した場所)」を出し、キーはアプリへ渡す。E2E は `testjamo --no-dict` (ctest の testjamo-nodict)。
 jamo-cli は `-h` / `--help` (全体と `<command> --help`) と `-V` / `--version` を受け付ける。使い方の文はサブコマンドごとに 1 箇所 (`COMMANDS`) で持ち、全体のヘルプ・コマンドのヘルプ・引数不足のエラーが同じ文を出す。
 jamo-cli は辞書を `--dict` → `$JAMO_DICT` → カレントからの `data/*.dict` → `$XDG_DATA_HOME/jamo/*.dict` (未設定なら `$HOME/.local/share/jamo/`) → カレントからの辞書ソースの順に探す (同じ場所では mozc を IPAdic より先)。データホームは fcitx5 アドオンと同じ場所。
+`jamo convert` は文字列をいくつでも受け取り、1 つずつ変換して 1 行ずつ出す。文字列を省いて標準入力がパイプやファイルなら、標準入力を 1 行ずつ変換する (空行は空行のまま)。
 
 ## Iter 13: 決まった文字列を IME で打つ
 

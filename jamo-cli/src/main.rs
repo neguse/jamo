@@ -1,4 +1,5 @@
 use std::env;
+use std::io::{BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,7 +14,10 @@ mod serve;
 
 /// サブコマンドの名前と使い方 (1 行目が Usage: の続き。複数行は形ごとに 1 行)
 const COMMANDS: &[(&str, &[&str])] = &[
-    ("convert", &["convert [--dict DIR] <text>   かな漢字変換"]),
+    (
+        "convert",
+        &["convert [--dict DIR] [<text>...]  かな漢字変換 (<text> を省くと標準入力を 1 行ずつ)"],
+    ),
     (
         "candidates",
         &[
@@ -237,19 +241,34 @@ fn find_dict(dict_path: Option<&str>) -> BinDict {
     std::process::exit(1);
 }
 
+/// 引数の文字列を順に変換して 1 行ずつ出す。引数が無く標準入力がパイプやファイルなら、
+/// 標準入力を 1 行ずつ変換する (空行は空行のまま)
 fn cmd_convert(args: &[String]) {
-    let (dict_path, rest) = parse_dict_arg(args);
-
-    if rest.is_empty() {
+    let (dict_path, texts) = parse_dict_arg(args);
+    let from_stdin = texts.is_empty();
+    if from_stdin && std::io::stdin().is_terminal() {
         exit_with_usage("convert");
     }
 
     let dict = load_dict(dict_path.as_deref());
-    let input = &rest[0];
-    let result = jamo_core::convert_with_conn(input, dict.as_ref(), dict.as_ref());
-
-    let text: String = result.segments.iter().map(|s| s.surface.as_str()).collect();
-    println!("{text}");
+    let convert = |input: &str| {
+        let result = jamo_core::convert_with_conn(input, dict.as_ref(), dict.as_ref());
+        let text: String = result.segments.iter().map(|s| s.surface.as_str()).collect();
+        println!("{text}");
+    };
+    if !from_stdin {
+        texts.iter().for_each(|text| convert(text));
+        return;
+    }
+    for line in std::io::stdin().lock().lines() {
+        match line {
+            Ok(line) => convert(line.trim_end_matches('\r')),
+            Err(e) => {
+                eprintln!("Error: failed to read stdin: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 }
 
 /// 入力ごとに、IME のセッションで変換したときの文節と候補を 1 行の JSON で出す。

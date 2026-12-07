@@ -40,6 +40,11 @@ CLI は辞書を `--dict <path>` → `$JAMO_DICT` → カレントディレク�
 cargo run --release -- convert きょうはいいてんきですね
 # → 今日はいい天気ですね
 
+# 文字列を省くと標準入力を 1 行ずつ変換する (複数の文字列を並べても 1 つずつ変換する)
+printf 'きょうはいいてんきですね\nとうきょうにいきたい\n' | cargo run --release -- convert
+# → 今日はいい天気ですね
+# → 東京に行きたい
+
 # 逆変換 (漢字かな交じり → 読み)。--json で語の区切りと語ごとの読みも出す
 cargo run --release -- reading 東京に行きたい
 # → とうきょうにいきたい

@@ -469,7 +469,7 @@ jamo が省メモリ・高速で精度同等以上であること。結果は do
 | T209 ✓ | README のクイックスタートを mozc 辞書に | |
 | T210 ✓ | jamo-cli の --help / --version | |
 | T211 ✓ | jamo-cli の辞書探索 (JAMO_DICT、XDG) | |
-| T212 | jamo-cli convert の標準入力と複数引数 | |
+| T212 ✓ | jamo-cli convert の標準入力と複数引数 | |
 
 ## Iter 9: 省メモリ辞書 (ゼロコピー v3) — T141-T149 完了 (2026-10-01)
 
