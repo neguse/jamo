@@ -232,8 +232,11 @@ void JamoState::keyEvent(KeyEvent &event) {
         }
         return;
     }
-    if (handleTransform(key) ||
-        (converting() ? handleConverting(key) : handleInput(key))) {
+    if (handleTransform(key)) {
+        event.filterAndAccept();
+    } else if (converting() ? handleConverting(key) : handleInput(key)) {
+        // 文字種変換の巡回は、ほかの操作を挟んだら最初から
+        lastTransform_ = -1;
         event.filterAndAccept();
     }
 }
@@ -244,10 +247,19 @@ bool JamoState::handleTransform(const Key &key) {
         kind = lastTransform_ == JAMO_TRANSFORM_KATAKANA
                    ? JAMO_TRANSFORM_HIRAGANA
                    : JAMO_TRANSFORM_KATAKANA;
+    } else if (key.check(FcitxKey_Muhenkan)) {
+        // ひらがな → 全角カタカナ → 半角カタカナ を巡回する (MS-IME の無変換)
+        kind = lastTransform_ == JAMO_TRANSFORM_KATAKANA
+                   ? JAMO_TRANSFORM_HALF_KATAKANA
+                   : lastTransform_ == JAMO_TRANSFORM_HALF_KATAKANA
+                         ? JAMO_TRANSFORM_HIRAGANA
+                         : JAMO_TRANSFORM_KATAKANA;
     } else if (key.check(FcitxKey_F6) || key.check(FcitxKey_u, KeyState::Ctrl)) {
         kind = JAMO_TRANSFORM_HIRAGANA;
     } else if (key.check(FcitxKey_F7) || key.check(FcitxKey_i, KeyState::Ctrl)) {
         kind = JAMO_TRANSFORM_KATAKANA;
+    } else if (key.check(FcitxKey_F8)) {
+        kind = JAMO_TRANSFORM_HALF_KATAKANA;
     } else if (key.check(FcitxKey_F9) || key.check(FcitxKey_p, KeyState::Ctrl)) {
         kind = JAMO_TRANSFORM_WIDE_ALPHA;
     } else if (key.check(FcitxKey_F10) ||

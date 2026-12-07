@@ -69,6 +69,11 @@
 #define JAMO_TRANSFORM_WIDE_ALPHA 3
 
 /**
+ * jamo_session_transform の種別: 半角カタカナ
+ */
+#define JAMO_TRANSFORM_HALF_KATAKANA 4
+
+/**
  * 品詞タイプ: 自立語 (文節の先頭になれる)
  */
 #define POS_CONTENT 0

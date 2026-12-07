@@ -245,6 +245,31 @@ void run(Instance *instance) {
     FCITX_ASSERT(h.key(Key(FcitxKey_F10)));
     FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
 
+    // F8 で半角カタカナ
+    h.expect("ｶﾞｯｺｳ");
+    h.type("gakkou");
+    FCITX_ASSERT(h.key(Key(FcitxKey_F8)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
+
+    // 無変換は ひらがな → 全角カタカナ → 半角カタカナ を巡回する
+    h.type("kana");
+    FCITX_ASSERT(h.key(Key(FcitxKey_Muhenkan)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "カナ");
+    FCITX_ASSERT(h.key(Key(FcitxKey_Muhenkan)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "ｶﾅ");
+    FCITX_ASSERT(h.key(Key(FcitxKey_Muhenkan)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "かな");
+    FCITX_ASSERT(h.key(Key(FcitxKey_Muhenkan)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "カナ");
+    // 変換し直したあとの無変換は全角カタカナから始める
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Muhenkan)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "カナ")
+        << h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+
     // 入力中に IME を切り替えると確定される
     h.expect("にほん");
     h.type("nihon");

@@ -13,7 +13,7 @@
 //! 大文字 (Shift+英字) を入力すると確定まで英字モードになり、以後の文字は
 //! ローマ字変換せずそのまま preedit に入る (mozc の一時英字モード準拠)。
 //! preedit を消して空にしたときも英字モードは終わる。
-//! `transform` は preedit 全体をカタカナ/ひらがな/半角英字/全角英字にした
+//! `transform` は preedit 全体をカタカナ/ひらがな/半角カタカナ/半角英字/全角英字にした
 //! 1 文節の Converting 状態を作る (F7/F10/Ctrl+I 等のキーに割り当てる想定)。
 //! 英字への変換は打ったキーの並びを返す (cat は かt になるが cat に戻る)。
 //! 打鍵列は末尾への入力と末尾の Backspace の間だけ追い、途中を編集したあとは
@@ -48,6 +48,8 @@ pub enum Transform {
     HalfAlpha,
     /// 全角英字 (同上)
     WideAlpha,
+    /// 半角カタカナ
+    HalfKatakana,
 }
 
 /// 変換中の1文節 (候補と選択状態)
@@ -186,6 +188,7 @@ impl Session {
         let candidates = match kind {
             Transform::Hiragana => vec![kana::to_hiragana(&self.kana)],
             Transform::Katakana => vec![kana::to_katakana(&self.kana)],
+            Transform::HalfKatakana => vec![kana::to_half_katakana(&self.kana)],
             Transform::HalfAlpha => alpha_variants(&self.typed_spelling(), false),
             Transform::WideAlpha => alpha_variants(&self.typed_spelling(), true),
         };

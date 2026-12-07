@@ -49,6 +49,8 @@ pub const JAMO_TRANSFORM_KATAKANA: i32 = 1;
 pub const JAMO_TRANSFORM_HALF_ALPHA: i32 = 2;
 /// jamo_session_transform の種別: 全角英字
 pub const JAMO_TRANSFORM_WIDE_ALPHA: i32 = 3;
+/// jamo_session_transform の種別: 半角カタカナ
+pub const JAMO_TRANSFORM_HALF_KATAKANA: i32 = 4;
 
 fn error_code(e: SessionError) -> i32 {
     match e {
@@ -348,6 +350,7 @@ pub unsafe extern "C" fn jamo_session_transform(session: *mut JamoCSession, kind
         JAMO_TRANSFORM_KATAKANA => Transform::Katakana,
         JAMO_TRANSFORM_HALF_ALPHA => Transform::HalfAlpha,
         JAMO_TRANSFORM_WIDE_ALPHA => Transform::WideAlpha,
+        JAMO_TRANSFORM_HALF_KATAKANA => Transform::HalfKatakana,
         _ => return JAMO_ERR,
     };
     match s.session.transform(kind) {

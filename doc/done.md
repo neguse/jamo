@@ -798,3 +798,14 @@
 - よかったこと: 除外をモジュールの宣言に書いたので、フォーマットに定数を足しても除外の一覧を直さなくてよい
 - 判断: cbindgen.toml の `[export] exclude` に名前を並べる案は、定数を足すたびに一覧を直すことになるので取らない。`item_types` で定数を出さない案は `JAMO_*` も消える
 - 残課題: なし
+
+### 半角カタカナへの変換 (T205) ✓ (2026-12-08)
+- やったこと:
+    - 半角カタカナを出す手段が無かった。`kana::to_half_katakana` と `Transform::HalfKatakana`、C API の `JAMO_TRANSFORM_HALF_KATAKANA` を足し、`jamo.h` を作り直した
+    - 濁音・半濁音は 2 文字にし (が → ｶﾞ、ぱ → ﾊﾟ)、長音と和文の句読点 (ー。「」、・) も半角にする。全角の英数字・記号は半角に、小書きの無い字 (ヮヵヶ) は大きい字にする
+    - fcitx5 の F8 を半角カタカナにし、無変換で ひらがな → 全角カタカナ → 半角カタカナ を巡回するようにした
+    - 文字種変換の巡回の位置 (直前の種別) を、変換やカーソル移動などほかの操作を受け取ったときに最初へ戻すようにした。前の文字種変換の種別が残り、変換し直したあとの無変換やカタカナひらがなキーが途中から始まっていた
+- 変更したファイル: jamo-core/src/kana.rs, jamo-core/src/session.rs, jamo-core/src/session/tests.rs, jamo-core/src/capi.rs, jamo-core/src/capi/tests.rs, jamo-core/include/jamo.h, jamo-fcitx5/src/engine.cpp, jamo-fcitx5/test/testjamo.cpp, README.md, doc/tasks.md, doc/current.md, doc/done.md
+- よかったこと: 全角と半角を同じ並びの 2 つの文字列で持ち、位置で対応させたので、対応表を 1 行ずつ目で確かめられる
+- 判断: 半角カタカナで確定した読みは、全角カタカナと同じく学習する (英字への変換だけ学習しない、の決まりを変えない)。無変換の巡回の位置は Session に持たせず fcitx5 の側で持つ (どのキーで何を巡回するかはホストが決める)
+- 残課題: Ctrl+O (MS-IME の半角カタカナ) は Ctrl 系のキーをまとめて直すタスク (T207) で足す

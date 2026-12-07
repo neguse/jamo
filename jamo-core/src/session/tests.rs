@@ -675,3 +675,17 @@ fn test_transform_alpha_after_revert_keeps_typed_spelling() {
     s.transform(Transform::HalfAlpha).unwrap();
     assert_eq!(s.preedit(), "cat");
 }
+
+#[test]
+fn test_transform_half_katakana() {
+    let mut s = Session::new();
+    feed_str(&mut s, "gakkou-");
+    s.transform(Transform::HalfKatakana).unwrap();
+    assert_eq!(s.state(), SessionState::Converting);
+    assert_eq!(s.preedit(), "ｶﾞｯｺｳｰ");
+    assert_eq!(s.focused_range(), (0, 6));
+    s.transform(Transform::Katakana).unwrap();
+    assert_eq!(s.preedit(), "ガッコウー");
+    s.transform(Transform::HalfKatakana).unwrap();
+    assert_eq!(s.commit(None), "ｶﾞｯｺｳｰ");
+}
