@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <utility>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/log.h>
 #include <fcitx-utils/utf8.h>
@@ -70,9 +71,33 @@ bool startsComposition(uint32_t c) {
 }
 
 // 変換キー (Space / 変換)。Shift は呼び出し側で見分ける
-bool isConvertKey(const Key &key, KeyStates states = {}) {
+bool isConvertKey(const Key &key, KeyStates states = KeyStates()) {
     return key.check(FcitxKey_space, states) ||
            key.check(FcitxKey_Henkan, states);
+}
+
+// Ctrl+英字か。fcitx5 は修飾つきの英字を大文字の keysym に正規化して渡すので、
+// 比べる側も同じ正規化を通す
+bool isCtrl(const Key &key, KeySym sym) {
+    return key.check(Key(sym, KeyState::Ctrl).normalize());
+}
+
+// Ctrl+英字の編集キー (MS-IME / Emacs 式) を、同じ働きの単独キーに読み替える。
+// 合成中にアプリへ渡ると、端末などが自分の操作として受け取ってしまう
+Key editKey(const Key &key) {
+    static const std::pair<KeySym, KeySym> table[] = {
+        {FcitxKey_h, FcitxKey_BackSpace}, {FcitxKey_d, FcitxKey_Delete},
+        {FcitxKey_b, FcitxKey_Left},      {FcitxKey_f, FcitxKey_Right},
+        {FcitxKey_a, FcitxKey_Home},      {FcitxKey_e, FcitxKey_End},
+        {FcitxKey_n, FcitxKey_Down},      {FcitxKey_g, FcitxKey_Escape},
+        {FcitxKey_m, FcitxKey_Return},    {FcitxKey_j, FcitxKey_Return},
+    };
+    for (auto [from, to] : table) {
+        if (isCtrl(key, from)) {
+            return Key(to);
+        }
+    }
+    return key;
 }
 
 // 修飾キー (Ctrl/Alt/Super) なしで打たれた文字。文字でなければ 0
@@ -234,7 +259,10 @@ void JamoState::keyEvent(KeyEvent &event) {
     }
     if (handleTransform(key)) {
         event.filterAndAccept();
-    } else if (converting() ? handleConverting(key) : handleInput(key)) {
+        return;
+    }
+    const Key edit = editKey(key);
+    if (converting() ? handleConverting(edit) : handleInput(edit)) {
         // 文字種変換の巡回は、ほかの操作を挟んだら最初から
         lastTransform_ = -1;
         event.filterAndAccept();
@@ -254,16 +282,16 @@ bool JamoState::handleTransform(const Key &key) {
                    : lastTransform_ == JAMO_TRANSFORM_HALF_KATAKANA
                          ? JAMO_TRANSFORM_HIRAGANA
                          : JAMO_TRANSFORM_KATAKANA;
-    } else if (key.check(FcitxKey_F6) || key.check(FcitxKey_u, KeyState::Ctrl)) {
+    } else if (key.check(FcitxKey_F6) || isCtrl(key, FcitxKey_u)) {
         kind = JAMO_TRANSFORM_HIRAGANA;
-    } else if (key.check(FcitxKey_F7) || key.check(FcitxKey_i, KeyState::Ctrl)) {
+    } else if (key.check(FcitxKey_F7) || isCtrl(key, FcitxKey_i)) {
         kind = JAMO_TRANSFORM_KATAKANA;
-    } else if (key.check(FcitxKey_F8)) {
+    } else if (key.check(FcitxKey_F8) || isCtrl(key, FcitxKey_o)) {
         kind = JAMO_TRANSFORM_HALF_KATAKANA;
-    } else if (key.check(FcitxKey_F9) || key.check(FcitxKey_p, KeyState::Ctrl)) {
+    } else if (key.check(FcitxKey_F9) || isCtrl(key, FcitxKey_p)) {
         kind = JAMO_TRANSFORM_WIDE_ALPHA;
     } else if (key.check(FcitxKey_F10) ||
-               key.check(FcitxKey_t, KeyState::Ctrl)) {
+               isCtrl(key, FcitxKey_t)) {
         kind = JAMO_TRANSFORM_HALF_ALPHA;
     } else {
         return false;
@@ -347,6 +375,12 @@ bool JamoState::handleConverting(const Key &key) {
         if (static_cast<int32_t>(focus) + 1 < clauses) {
             jamo_session_set_focus(session_, focus + 1);
         }
+        listShown_ = false;
+    } else if (key.check(FcitxKey_Home)) {
+        jamo_session_set_focus(session_, 0);
+        listShown_ = false;
+    } else if (key.check(FcitxKey_End)) {
+        jamo_session_set_focus(session_, clauses > 0 ? clauses - 1 : 0);
         listShown_ = false;
     } else if (listShown_ && key.sym() >= FcitxKey_1 &&
                key.sym() <= FcitxKey_9 &&

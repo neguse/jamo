@@ -304,6 +304,86 @@ void run(Instance *instance) {
     FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
     FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
 
+    // Ctrl+U / I / O / P / T は F6 / F7 / F8 / F9 / F10 と同じ
+    h.type("kana");
+    auto preedit = [&h] {
+        return h.ic()->inputPanel().clientPreedit().toString();
+    };
+    FCITX_ASSERT(h.key(Key("Control+i")));
+    FCITX_ASSERT(preedit() == "カナ") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+o")));
+    FCITX_ASSERT(preedit() == "ｶﾅ") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+u")));
+    FCITX_ASSERT(preedit() == "かな") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+t")));
+    FCITX_ASSERT(preedit() == "kana") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+p")));
+    FCITX_ASSERT(preedit() == "ｋａｎａ") << preedit();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+
+    // 入力中の Ctrl+B / F / A / E / H / D / G は ← / → / Home / End / BackSpace /
+    // Delete / Escape と同じ (アプリへ渡さない)
+    auto cursor = [&h] {
+        return h.ic()->inputPanel().clientPreedit().cursor();
+    };
+    h.type("kyouha");
+    FCITX_ASSERT(h.key(Key("Control+b")));
+    FCITX_ASSERT(cursor() == 9) << cursor();
+    FCITX_ASSERT(h.key(Key("Control+f")));
+    FCITX_ASSERT(cursor() == 12) << cursor();
+    FCITX_ASSERT(h.key(Key("Control+a")));
+    FCITX_ASSERT(cursor() == 0) << cursor();
+    FCITX_ASSERT(h.key(Key("Control+e")));
+    FCITX_ASSERT(cursor() == 12) << cursor();
+    FCITX_ASSERT(h.key(Key("Control+h")));
+    FCITX_ASSERT(preedit() == "きょう") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+a")));
+    FCITX_ASSERT(h.key(Key("Control+d")));
+    FCITX_ASSERT(preedit() == "ょう") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+n")));
+    FCITX_ASSERT(h.key(Key("Control+g")));
+    FCITX_ASSERT(preedit().empty());
+    // Ctrl+M / Ctrl+J は Enter と同じ
+    h.expect("にほんご");
+    h.type("nihongo");
+    FCITX_ASSERT(h.key(Key("Control+m")));
+    h.expect("今日");
+    h.type("kyou");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.key(Key("Control+j")));
+
+    // 変換中の Ctrl+A / E (Home / End) は先頭 / 末尾の文節、Ctrl+N は次の候補、
+    // Ctrl+H / G は変換取消
+    h.type("kyouhaiitenkidesune");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    auto head = h.focused();
+    FCITX_ASSERT(h.key(Key("Control+e")));
+    auto tail = h.focused();
+    FCITX_ASSERT(tail != head && preedit().ends_with(tail)) << tail;
+    FCITX_ASSERT(h.key(Key("Control+a")));
+    FCITX_ASSERT(h.focused() == head);
+    FCITX_ASSERT(h.key(Key(FcitxKey_End)));
+    FCITX_ASSERT(h.focused() == tail);
+    FCITX_ASSERT(h.key(Key(FcitxKey_Home)));
+    FCITX_ASSERT(h.focused() == head);
+    FCITX_ASSERT(h.key(Key("Control+b")));
+    FCITX_ASSERT(h.key(Key("Control+f")));
+    FCITX_ASSERT(h.focused() != head);
+    FCITX_ASSERT(h.key(Key("Control+a")));
+    FCITX_ASSERT(h.key(Key("Control+n")));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list && h.focused() == list->candidate(1).text().toString());
+    FCITX_ASSERT(h.key(Key("Control+h")));
+    FCITX_ASSERT(preedit() == "きょうはいいてんきですね") << preedit();
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.key(Key("Control+g")));
+    FCITX_ASSERT(preedit() == "きょうはいいてんきですね") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+g")));
+    FCITX_ASSERT(preedit().empty());
+    // 未入力のときの Ctrl+英字はアプリへ通す
+    FCITX_ASSERT(!h.key(Key("Control+a")));
+
     // 入力中に IME を切り替えると確定される
     h.expect("にほん");
     h.type("nihon");
