@@ -20,7 +20,7 @@
 | 11 | 完了 | Linux IME (fcitx5): T170 アドオン + E2E (CI は Arch コンテナ)、T171 Omarchy 実機導入 |
 | 12 | 完了 | 本家 mozc との比較: T180 bench-engines.py (IPC で mozc_server を駆動)、T181 文節境界ペナルティ (boundary.def)、T182 記号の全角/半角候補、T183 文節伸縮で文節を増やす |
 | 13 | 進行中 | 決まった文字列を IME で打つ: T190 逆変換 (`jamo-cli reading`)、T191 変換候補の確認 (`jamo-cli candidates`)、T192 文節の中の語の区切りが違う候補 |
-| 14 | 進行中 | 使い勝手 (初めて使う人が引っかかる所を無くす): T200-T212 完了 |
+| 14 | 完了 | 使い勝手 (初めて使う人が引っかかる所を無くす): T200-T212 完了。fcitx5 の E2E は fcitx5 のあるコンテナ (CI と同じ Arch) で検証 |
 
 ## ゴール (2026-10-01): mozc より省メモリ・高速で、精度は同等以上
 
@@ -188,7 +188,7 @@ jamo-core/cbindgen.toml -o jamo-core/include/jamo.h jamo-core`)。lite-dm2x 側
 
 ## テスト
 
-全269テスト通過 (2026-11-08 実測、cargo test。IPAdic / mozc データあり)
+全295テスト通過 (2026-12-08 実測、cargo test。IPAdic / mozc データあり)
 
 ## プロジェクト構成
 
