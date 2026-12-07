@@ -467,7 +467,7 @@ jamo が省メモリ・高速で精度同等以上であること。結果は do
 | T207 ✓ | 合成中の Ctrl 系編集キー | Ctrl+H/D/B/F/A/E/N/G/M/J |
 | T208 ✓ | 辞書が無いときの通知 | 補助テキストに辞書のパスを出す |
 | T209 ✓ | README のクイックスタートを mozc 辞書に | |
-| T210 | jamo-cli の --help / --version | |
+| T210 ✓ | jamo-cli の --help / --version | |
 | T211 | jamo-cli の辞書探索 (JAMO_DICT、XDG) | |
 | T212 | jamo-cli convert の標準入力と複数引数 | |
 

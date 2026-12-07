@@ -178,3 +178,80 @@ fn test_cli_candidates() {
         );
     }
 }
+
+/// 引数で jamo-cli を実行した (終了コード, 標準出力, 標準エラー)
+fn run_jamo(args: &[&str]) -> (Option<i32>, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_jamo-cli"))
+        .args(args)
+        .output()
+        .expect("failed to execute jamo-cli");
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).expect("invalid utf8"),
+        String::from_utf8(output.stderr).expect("invalid utf8"),
+    )
+}
+
+#[test]
+fn test_cli_help() {
+    for flag in ["--help", "-h"] {
+        let (code, stdout, _) = run_jamo(&[flag]);
+        assert_eq!(code, Some(0));
+        assert!(
+            stdout.starts_with("Usage: jamo <command> [args]"),
+            "{stdout}"
+        );
+        for command in ["convert", "candidates", "reading", "serve", "dict", "bench"] {
+            assert!(
+                stdout.contains(&format!("\n  {command} ")),
+                "{command}: {stdout}"
+            );
+        }
+    }
+    // 引数なしは使い方を標準エラーに出して失敗する
+    let (code, stdout, stderr) = run_jamo(&[]);
+    assert_eq!(code, Some(1));
+    assert!(stdout.is_empty());
+    assert!(
+        stderr.starts_with("Usage: jamo <command> [args]"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn test_cli_version() {
+    for flag in ["--version", "-V"] {
+        let (code, stdout, _) = run_jamo(&[flag]);
+        assert_eq!(code, Some(0));
+        assert_eq!(stdout, format!("jamo {}\n", env!("CARGO_PKG_VERSION")));
+    }
+}
+
+#[test]
+fn test_cli_subcommand_help() {
+    // --help を変換する文字列や辞書の引数として扱わない (辞書も読まない)
+    for command in ["convert", "candidates", "reading", "serve", "dict", "bench"] {
+        for flag in ["--help", "-h"] {
+            let (code, stdout, stderr) = run_jamo(&[command, flag]);
+            assert_eq!(code, Some(0), "{command} {flag}: {stderr}");
+            assert!(
+                stdout.starts_with(&format!("Usage: jamo {command} ")),
+                "{command} {flag}: {stdout}"
+            );
+            assert!(!stderr.contains("Loading"), "{command} {flag}: {stderr}");
+        }
+    }
+    let (code, stdout, _) = run_jamo(&["dict", "build", "--help"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("jamo dict build"), "{stdout}");
+    let (code, stdout, _) = run_jamo(&["convert", "--dict", "nowhere", "--help"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.starts_with("Usage: jamo convert "), "{stdout}");
+}
+
+#[test]
+fn test_cli_unknown_command_fails() {
+    let (code, _, stderr) = run_jamo(&["nosuch"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("Unknown command: nosuch"), "{stderr}");
+}
