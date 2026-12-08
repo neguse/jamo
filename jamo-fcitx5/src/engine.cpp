@@ -223,11 +223,17 @@ public:
 private:
     void loadEngine() {
         auto dict = findDict();
-        if (dict.empty() || !(engine_ = jamo_engine_open(dict.c_str()))) {
+        if (dict.empty() || !fs::exists(dict)) {
             auto expected = dict.empty() ? dataHome() / "mozc.dict" : dict;
-            JAMO_ERROR() << "failed to load dictionary: " << expected;
+            JAMO_ERROR() << "dictionary not found: " << expected;
             dictError_ =
                 "Jamo: 辞書が見つかりません (" + expected.string() + ")";
+            return;
+        }
+        if (!(engine_ = jamo_engine_open(dict.c_str()))) {
+            // ファイルはあるのに読めない (壊れている、フォーマットが古い、権限が無い)
+            JAMO_ERROR() << "failed to load dictionary: " << dict;
+            dictError_ = "Jamo: 辞書を開けません (" + dict.string() + ")";
             return;
         }
         JAMO_INFO() << "loaded dictionary " << dict;
