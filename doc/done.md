@@ -900,3 +900,12 @@
 - よかったこと: ファイルかどうかを先に見るだけなので、`--dict data/mozc` (ディレクトリ) で隣の `data/mozc.dict` を使う今までの動きは変わらない
 - 判断: 拡張子の差し替えをやめる案は、`--dict data/mozc` で辞書ソースを毎回構築することになるので取らない
 - 残課題: なし
+
+### fcitx5 の変換中の Delete でアプリの文字を消さない (T215) ✓ (2026-12-08)
+- やったこと:
+    - 変換中に Delete (Ctrl+D も Delete に読み替える) を押すと、変換を確定したうえで Delete がアプリへ渡り、確定した文字列の後ろの 1 文字が消えていた。fcitx5 は Delete の keysym を文字 U+007F として返すので、「合成を始めない文字は確定してアプリへ渡す」の分岐に入っていた
+    - 変換中の Delete は何もせずに受け取るようにした
+- 変更したファイル: jamo-fcitx5/src/engine.cpp, jamo-fcitx5/test/testjamo.cpp, README.md, doc/tasks.md, doc/current.md, doc/done.md
+- よかったこと: Ctrl+D は Delete に読み替えてから同じ分岐を通るので、分岐は 1 つで済む
+- 判断: 変換取消 (BackSpace と同じ) にする案もあるが、変換中の preedit にはカーソルの後ろの文字が無く、消すものが無いので何もしない
+- 残課題: KP_Delete は入力中も変換中も扱っていない (アプリへ渡る)

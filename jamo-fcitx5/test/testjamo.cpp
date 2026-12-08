@@ -293,6 +293,16 @@ void run(Instance *instance) {
     h.expect("今日");
     FCITX_ASSERT(!h.key(Key(FcitxKey_Tab)));
     FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().empty());
+    // 変換中の Delete / Ctrl+D は何もしない (確定せず、アプリの文字も消さない)
+    h.type("kyou");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    auto converted = h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Delete)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == converted);
+    FCITX_ASSERT(h.key(Key("Control+d")));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == converted);
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
     // 入力中の Tab は preedit に入れない
     h.type("ka");
     h.key(Key(FcitxKey_Tab));

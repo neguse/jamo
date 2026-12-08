@@ -285,7 +285,7 @@ fcitx5-configtool などで入力メソッド「Jamo」を追加する。IME の
 | ←/→ | カーソル移動 | 文節移動 |
 | Shift+←/→ | カーソル移動 | 文節伸縮 |
 | Home / End | カーソルを先頭 / 末尾へ | 先頭 / 末尾の文節へ |
-| BackSpace / Delete | カーソルの前 / 後ろを 1 文字消す | BackSpace は変換取消 |
+| BackSpace / Delete | カーソルの前 / 後ろを 1 文字消す | BackSpace は変換取消、Delete は何もしない |
 | Ctrl+↓ | — | フォーカス文節までを確定 |
 | Enter | ひらがなのまま確定 | 確定 |
 | Escape | 入力を破棄 | 変換取消 |

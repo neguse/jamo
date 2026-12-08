@@ -385,6 +385,9 @@ bool JamoState::handleConverting(const Key &key) {
         return true;
     } else if (key.check(FcitxKey_Escape) || key.check(FcitxKey_BackSpace)) {
         jamo_session_revert(session_);
+    } else if (key.check(FcitxKey_Delete)) {
+        // 変換中に消すものは無い。アプリへ渡すと、確定した文字の後ろが消える
+        return true;
     } else if (key.check(FcitxKey_Left, KeyState::Shift)) {
         jamo_session_resize(session_, -1, kNBest);
         listShown_ = false;
