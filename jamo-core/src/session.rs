@@ -17,7 +17,8 @@
 //! 1 文節の Converting 状態を作る (F7/F10/Ctrl+I 等のキーに割り当てる想定)。
 //! 英字への変換は打ったキーの並びを返す (cat は かt になるが cat に戻る)。
 //! 打鍵列は末尾への入力と末尾の Backspace の間だけ追い、途中を編集したあとは
-//! かなからの逆変換で代える。
+//! かなからの逆変換で代える。末尾の n が ん に確定したあと続きを打つと、
+//! 打鍵列は打ち直して同じ preedit になる綴りに直る (kan → かん → i で kanni)。
 
 #[cfg(test)]
 mod tests;
@@ -137,22 +138,26 @@ impl Session {
     pub fn feed(&mut self, ch: char) -> Result<(), SessionError> {
         self.ensure_input()?;
         if self.cursor == self.kana.len() && ch.is_ascii() {
+            self.double_flushed_n();
             self.typed.push(ch);
         } else {
             self.typed_stale = true;
         }
+        self.input(ch);
+        Ok(())
+    }
+
+    /// 1 文字を preedit に入れる (打鍵列は追わない)
+    fn input(&mut self, ch: char) {
         if ch.is_ascii_uppercase() && !self.alpha {
             self.flush_pending();
             self.alpha = true;
         }
         if self.alpha {
             self.insert_at_cursor(&ch.to_string());
-            return Ok(());
-        }
-        if let crate::romaji::RomajiResult::Emit(s) = self.romaji.feed(ch) {
+        } else if let crate::romaji::RomajiResult::Emit(s) = self.romaji.feed(ch) {
             self.insert_at_cursor(&s);
         }
-        Ok(())
     }
 
     /// 一時英字モードか
@@ -209,11 +214,20 @@ impl Session {
     /// 打鍵列を打ち直したときの preedit
     fn replay(typed: &str) -> String {
         let mut session = Session::new();
-        for ch in typed.chars() {
-            // Input 状態の feed は失敗しない
-            let _ = session.feed(ch);
-        }
+        typed.chars().for_each(|ch| session.input(ch));
         session.preedit()
+    }
+
+    /// 末尾の n が ん に確定していたら (変換の取消、カーソル移動)、打鍵列の n を nn にする。
+    /// 続きを打つ前に呼ぶ (kan のあと i を打って かんい なら、綴りは kanni)
+    fn double_flushed_n(&mut self) {
+        if self.typed_stale || !self.typed.ends_with('n') {
+            return;
+        }
+        self.typed.push('n');
+        if Self::replay(&self.typed) != self.preedit() {
+            self.typed.pop();
+        }
     }
 
     /// 末尾を 1 文字消したあとの preedit に打鍵列を合わせる。

@@ -48,6 +48,7 @@ fcitx5 の Shift+Space / Shift+変換 は、入力中は変換、変換中は前
 fcitx5 は文節ごとに 45 候補 (9 件 × 5 ページ) まで取り、変換中の PageDown / PageUp で一覧を出してページ単位に動く。
 変換中に合成を始めない文字 (括弧、コロン、Tab など) を打つと、確定してからその文字をアプリへ渡す (未入力のときの素通しと同じ文字がアプリに届く)。
 英字への変換 (F10 / F9) は Session が持つ打鍵列を返すので、cat、code、coffee、linux が打った綴りに戻る。打鍵列は末尾への入力と末尾の Backspace の間だけ追い、途中を編集したあとはかなからの逆変換で代える。
+変換の取消やカーソル移動で末尾の n が ん に確定したあと続きを打つと、打鍵列の n は nn になる (kan → 取消 → i の かんい は kanni に戻る。続きを打たなければ kan のまま)。
 半角カタカナへの変換 (`Transform::HalfKatakana`、C API は `JAMO_TRANSFORM_HALF_KATAKANA`) がある。fcitx5 では F8、無変換は ひらがな → 全角カタカナ → 半角カタカナ を巡回する (ほかの操作を挟むと最初から)。
 候補一覧の数字キー (とクリック) は、候補を選んで一覧を閉じ、後ろに文節があれば次の文節へ進み、最後の文節なら確定する。ページに無い番号は何もしない。
 fcitx5 の合成中は Ctrl+H / D / B / F / A / E / N / G / M / J を BackSpace / Delete / ← / → / Home / End / ↓ / Escape / Enter / Enter に読み替える。変換中の Home / End は先頭 / 末尾の文節へ動く。Ctrl+英字は fcitx5 が大文字の keysym に正規化して渡すので、判定は同じ正規化を通した Key と比べる (`isCtrl`)。
