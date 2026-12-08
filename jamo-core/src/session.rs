@@ -12,8 +12,12 @@
 //!
 //! 大文字 (Shift+英字) を入力すると確定まで英字モードになり、以後の文字は
 //! ローマ字変換せずそのまま preedit に入る (mozc の一時英字モード準拠)。
-//! `transform` は preedit 全体をカタカナ/ひらがな/半角英字/全角英字にした
+//! preedit を消して空にしたときも英字モードは終わる。
+//! `transform` は preedit 全体をカタカナ/ひらがな/半角カタカナ/半角英字/全角英字にした
 //! 1 文節の Converting 状態を作る (F7/F10/Ctrl+I 等のキーに割り当てる想定)。
+//! 英字への変換は打ったキーの並びを返す (cat は かt になるが cat に戻る)。
+//! 打鍵列は末尾への入力と末尾の Backspace の間だけ追い、途中を編集したあとは
+//! かなからの逆変換で代える。
 
 #[cfg(test)]
 mod tests;
@@ -40,10 +44,12 @@ pub enum Transform {
     Hiragana,
     /// カタカナ
     Katakana,
-    /// 半角英字 (打鍵ローマ字に戻す。繰り返すと小文字→大文字→先頭大文字を巡回)
+    /// 半角英字 (打った綴りに戻す。繰り返すと小文字→大文字→先頭大文字を巡回)
     HalfAlpha,
     /// 全角英字 (同上)
     WideAlpha,
+    /// 半角カタカナ
+    HalfKatakana,
 }
 
 /// 変換中の1文節 (候補と選択状態)
@@ -87,6 +93,10 @@ pub struct Session {
     transform: Option<Transform>,
     /// 部分確定で直前に確定した文節の表層 (残り文節の学習文脈)
     context_carry: String,
+    /// 打ったキーの並び (英字への変換で綴りを戻すのに使う)
+    typed: String,
+    /// typed が preedit と対応しなくなった (途中の編集など)。空に戻るまで続く
+    typed_stale: bool,
 }
 
 impl Session {
@@ -126,6 +136,11 @@ impl Session {
     /// Converting 中は無効 (ホストが commit/revert してから入力する)。
     pub fn feed(&mut self, ch: char) -> Result<(), SessionError> {
         self.ensure_input()?;
+        if self.cursor == self.kana.len() && ch.is_ascii() {
+            self.typed.push(ch);
+        } else {
+            self.typed_stale = true;
+        }
         if ch.is_ascii_uppercase() && !self.alpha {
             self.flush_pending();
             self.alpha = true;
@@ -149,6 +164,7 @@ impl Session {
     pub fn set_alpha(&mut self, on: bool) -> Result<(), SessionError> {
         self.ensure_input()?;
         self.flush_pending();
+        self.typed_stale = true;
         self.alpha = on;
         Ok(())
     }
@@ -172,12 +188,50 @@ impl Session {
         let candidates = match kind {
             Transform::Hiragana => vec![kana::to_hiragana(&self.kana)],
             Transform::Katakana => vec![kana::to_katakana(&self.kana)],
-            Transform::HalfAlpha => alpha_variants(&kana_to_romaji(&self.kana), false),
-            Transform::WideAlpha => alpha_variants(&kana_to_romaji(&self.kana), true),
+            Transform::HalfKatakana => vec![kana::to_half_katakana(&self.kana)],
+            Transform::HalfAlpha => alpha_variants(&self.typed_spelling(), false),
+            Transform::WideAlpha => alpha_variants(&self.typed_spelling(), true),
         };
         self.set_single_clause(candidates);
         self.transform = Some(kind);
         Ok(())
+    }
+
+    /// 打った綴り。打鍵列を追えていなければ、かなから逆変換する
+    fn typed_spelling(&self) -> String {
+        if self.typed_stale {
+            kana_to_romaji(&self.kana)
+        } else {
+            self.typed.clone()
+        }
+    }
+
+    /// 打鍵列を打ち直したときの preedit
+    fn replay(typed: &str) -> String {
+        let mut session = Session::new();
+        for ch in typed.chars() {
+            // Input 状態の feed は失敗しない
+            let _ = session.feed(ch);
+        }
+        session.preedit()
+    }
+
+    /// 末尾を 1 文字消したあとの preedit に打鍵列を合わせる。
+    /// 打ち直すと preedit の先頭になる最長の打鍵を残し、足りないかなは綴りを逆変換して補う
+    /// (kyo の ょ を消すと き が残り、打鍵列は ki になる)
+    fn sync_typed_to_preedit(&mut self) {
+        if self.typed_stale {
+            return;
+        }
+        let preedit = self.preedit();
+        // typed は ASCII だけなので 1 バイトずつ縮められる。空の打鍵は必ず先頭になる
+        for end in (0..=self.typed.len()).rev() {
+            if let Some(rest) = preedit.strip_prefix(&Self::replay(&self.typed[..end])) {
+                self.typed.truncate(end);
+                self.typed.push_str(&kana_to_romaji(rest));
+                return;
+            }
+        }
     }
 
     /// 英字モードの変換: 打った文字列の幅・大小文字バリエーションを候補にする
@@ -214,6 +268,7 @@ impl Session {
     /// 消すものがなければ false (ホストは通常の Backspace として扱う)。
     pub fn backspace(&mut self) -> Result<bool, SessionError> {
         self.ensure_input()?;
+        let at_end = self.cursor == self.kana.len();
         match self.romaji.backspace() {
             BackspaceResult::DeletedPending => {}
             BackspaceResult::DeleteHiragana | BackspaceResult::Empty => {
@@ -224,8 +279,24 @@ impl Session {
                 self.cursor = start;
             }
         }
+        if at_end {
+            self.sync_typed_to_preedit();
+        } else {
+            self.typed_stale = true;
+        }
+        self.start_over_if_empty();
         self.resume_pending();
         Ok(true)
+    }
+
+    /// preedit が空になったら、一時英字モードを終えて打鍵列も最初から追い直す
+    /// (誤って打った大文字を消したあと、かな入力に戻れるように)
+    fn start_over_if_empty(&mut self) {
+        if self.kana.is_empty() && self.romaji.pending().is_empty() {
+            self.alpha = false;
+            self.typed.clear();
+            self.typed_stale = false;
+        }
     }
 
     /// 綴りが続かず英字のまま確定した文字が末尾に出てきたら、未確定ローマ字に戻す
@@ -250,6 +321,8 @@ impl Session {
         };
         self.kana
             .replace_range(self.cursor..self.cursor + ch.len_utf8(), "");
+        self.typed_stale = true;
+        self.start_over_if_empty();
         Ok(true)
     }
 
@@ -335,7 +408,9 @@ impl Session {
         if self.kana.is_empty() {
             return Err(SessionError::EmptyInput);
         }
-        if self.alpha {
+        // 英字だけなら幅・大小文字の候補を出す。かなの後ろに英字を打ったときは
+        // かなを変換し、英字列はラティスが 1 語として扱う
+        if self.alpha && self.kana.is_ascii() {
             self.convert_alpha();
             return Ok(());
         }
@@ -486,6 +561,7 @@ impl Session {
             *b -= offset;
         }
         self.kana.replace_range(..offset, "");
+        self.typed_stale = true;
         self.cursor = self.kana.len();
         self.focus = 0;
         text
@@ -507,6 +583,8 @@ impl Session {
         self.clear_conversion();
         self.alpha = false;
         self.context_carry.clear();
+        self.typed.clear();
+        self.typed_stale = false;
     }
 }
 

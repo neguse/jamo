@@ -567,3 +567,125 @@ fn test_commit_prefix_in_input_is_plain_commit() {
     assert_eq!(s.commit_prefix(None), "きょう");
     assert_eq!(s.state(), SessionState::Input);
 }
+
+#[test]
+fn test_backspace_to_empty_leaves_alpha_mode() {
+    let mut s = Session::new();
+    s.feed('R').unwrap();
+    assert!(s.is_alpha());
+    assert_eq!(s.backspace(), Ok(true));
+    assert!(!s.is_alpha()); // 全部消したら英字モードも終わる
+    feed_str(&mut s, "kyou");
+    assert_eq!(s.preedit(), "きょう");
+}
+
+#[test]
+fn test_backspace_keeps_alpha_mode_while_text_remains() {
+    let mut s = Session::new();
+    feed_str(&mut s, "kaR");
+    assert_eq!(s.backspace(), Ok(true));
+    assert!(s.is_alpha()); // か が残っている間は英字モードのまま
+}
+
+#[test]
+fn test_delete_forward_to_empty_leaves_alpha_mode() {
+    let mut s = Session::new();
+    s.feed('R').unwrap();
+    s.set_cursor(0).unwrap();
+    assert_eq!(s.delete_forward(), Ok(true));
+    assert!(!s.is_alpha());
+    feed_str(&mut s, "kyou");
+    assert_eq!(s.preedit(), "きょう");
+}
+
+#[test]
+fn test_convert_kana_then_alpha_converts_kana_and_keeps_word() {
+    let dict = HashMapDict::test_dict();
+    let mut s = Session::new();
+    feed_str(&mut s, "kyouRust");
+    assert_eq!(s.preedit(), "きょうRust");
+    s.convert(&dict, &SimpleConnectionCost, 5, None).unwrap();
+    assert_eq!(s.preedit(), "今日Rust");
+    // Rust は 1 文字ずつの文節に割れない
+    assert!(s.clauses().iter().any(|c| c.yomi.ends_with("Rust")));
+}
+
+fn half_alpha(typed: &str) -> String {
+    let mut s = Session::new();
+    feed_str(&mut s, typed);
+    s.transform(Transform::HalfAlpha).unwrap();
+    s.preedit()
+}
+
+#[test]
+fn test_transform_alpha_restores_typed_spelling() {
+    // かなからの逆変換では kat / kode / koffee / xinux になる綴り
+    for typed in ["cat", "code", "coffee", "linux", "konnnichiha", "shi", "si"] {
+        assert_eq!(half_alpha(typed), typed);
+    }
+    let mut s = Session::new();
+    feed_str(&mut s, "cat");
+    s.transform(Transform::WideAlpha).unwrap();
+    assert_eq!(s.preedit(), "ｃａｔ");
+}
+
+#[test]
+fn test_transform_alpha_follows_backspace_at_end() {
+    let mut s = Session::new();
+    feed_str(&mut s, "cat");
+    s.backspace().unwrap();
+    s.feed('p').unwrap();
+    s.transform(Transform::HalfAlpha).unwrap();
+    assert_eq!(s.preedit(), "cap");
+
+    // かなの 1 文字を消したぶんは、残ったかなの綴りで補う (きょ → き)
+    let mut s = Session::new();
+    feed_str(&mut s, "cokyo");
+    s.backspace().unwrap();
+    assert_eq!(s.preedit(), "こき");
+    s.transform(Transform::HalfAlpha).unwrap();
+    assert_eq!(s.preedit(), "coki");
+}
+
+#[test]
+fn test_transform_alpha_after_erasing_everything_starts_over() {
+    let mut s = Session::new();
+    s.feed('c').unwrap();
+    s.backspace().unwrap();
+    feed_str(&mut s, "ka");
+    s.transform(Transform::HalfAlpha).unwrap();
+    assert_eq!(s.preedit(), "ka");
+}
+
+#[test]
+fn test_transform_alpha_after_mid_edit_falls_back_to_kana() {
+    let mut s = Session::new();
+    feed_str(&mut s, "coco");
+    s.move_cursor(-1).unwrap();
+    s.feed('a').unwrap();
+    assert_eq!(s.preedit(), "こあこ");
+    s.transform(Transform::HalfAlpha).unwrap();
+    assert_eq!(s.preedit(), "koako");
+}
+
+#[test]
+fn test_transform_alpha_after_revert_keeps_typed_spelling() {
+    let (mut s, _dict) = converting_session("cat");
+    s.revert().unwrap();
+    s.transform(Transform::HalfAlpha).unwrap();
+    assert_eq!(s.preedit(), "cat");
+}
+
+#[test]
+fn test_transform_half_katakana() {
+    let mut s = Session::new();
+    feed_str(&mut s, "gakkou-");
+    s.transform(Transform::HalfKatakana).unwrap();
+    assert_eq!(s.state(), SessionState::Converting);
+    assert_eq!(s.preedit(), "ｶﾞｯｺｳｰ");
+    assert_eq!(s.focused_range(), (0, 6));
+    s.transform(Transform::Katakana).unwrap();
+    assert_eq!(s.preedit(), "ガッコウー");
+    s.transform(Transform::HalfKatakana).unwrap();
+    assert_eq!(s.commit(None), "ｶﾞｯｺｳｰ");
+}

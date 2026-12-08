@@ -17,59 +17,53 @@
 ### 前提条件
 
 - Rust (edition 2024)
-- IPAdic 辞書データ: `./scripts/fetch-ipadic.sh` で `data/ipadic/` に取得
+- curl (辞書データの取得に使う)
 
-### ビルド
+### 辞書を用意してビルド
+
+推奨の mozc 辞書 (Top-1 96.4%) を取得して辞書バイナリを作る。初回のみ。
 
 ```bash
-cargo build --release
+scripts/fetch-mozc.sh
+cargo run --release -- dict build --dict data/mozc -o data/mozc.dict
 ```
+
+ほかの辞書 (IPAdic、NEologd などのマージ) は [辞書](#辞書-mozc-dictionary_oss-推奨) を参照。
+
+CLI は辞書を `--dict <path>` → `$JAMO_DICT` → カレントディレクトリの `data/mozc.dict`、`data/ipadic.dict` → `$XDG_DATA_HOME/jamo/` (未設定なら `~/.local/share/jamo/`) の `mozc.dict`、`ipadic.dict` の順に探す。
+リポジトリの外で使うときは、辞書を `~/.local/share/jamo/mozc.dict` に置く (fcitx5 アドオンと同じ場所)。
 
 ### CLI で変換
 
 ```bash
-# 辞書バイナリを構築 (初回のみ)
-cargo run -- dict build -o data/ipadic.dict
-
 # かな漢字変換
-cargo run -- convert きょうはいいてんきですね
+cargo run --release -- convert きょうはいいてんきですね
 # → 今日はいい天気ですね
 
+# 文字列を省くと標準入力を 1 行ずつ変換する (複数の文字列を並べても 1 つずつ変換する)
+printf 'きょうはいいてんきですね\nとうきょうにいきたい\n' | cargo run --release -- convert
+# → 今日はいい天気ですね
+# → 東京に行きたい
+
 # 逆変換 (漢字かな交じり → 読み)。--json で語の区切りと語ごとの読みも出す
-cargo run -- reading 東京に行きたい
+cargo run --release -- reading 東京に行きたい
 # → とうきょうにいきたい
 
 # 変換の文節と各文節の候補 (JSON、1 入力 1 行)。入力はキーを打つのと同じくローマ字かかな
-cargo run -- candidates -n 9 toukyouniikitai
+cargo run --release -- candidates -n 9 toukyouniikitai
 # → {"clauses":[{"candidates":["東京に",...],"yomi":"とうきょうに"},...],"input":"toukyouniikitai"}
 ```
 
 ### HTTP サーバー
 
 ```bash
-cargo run -- serve --port 8080
+cargo run --release -- serve --port 8080
 
 # 変換
 curl 'http://localhost:8080/convert?q=きょうはいいてんきですね'
 
 # 予測変換
 curl 'http://localhost:8080/predict?q=きょう'
-```
-
-### 辞書マージ (NEologd 等)
-
-```bash
-# ベース辞書 + 追加 CSV をマージ
-cargo run -- dict merge --base data/ipadic --extra path/to/neologd/ -o data/merged.dict
-
-# 複数の追加ソースも可能
-cargo run -- dict merge --base data/ipadic --extra extra1.csv --extra extra2/ -o merged.dict
-```
-
-追加 CSV は IPAdic と同じ形式 (13フィールド、カンマ区切り):
-
-```
-表層形,左文脈ID,右文脈ID,コスト,品詞,品詞細分類1,品詞細分類2,品詞細分類3,活用型,活用形,原形,読み,発音
 ```
 
 ## HTTP API
@@ -114,6 +108,31 @@ cargo run -p jamo-cli --release -- dict build --dict data/mozc -o data/mozc.dict
 mozc 辞書データのライセンスは IPAdic license + BSD-3-Clause (mozc) + Okinawa dictionary
 license (詳細は取得される `data/mozc/README.txt` と `data/mozc/LICENSE`)。辞書バイナリを配布する場合は
 これらの帰属表示を同梱すること。
+
+### IPAdic
+
+mozc 辞書を使えないときの代わり。変換用の単語コストではないので精度は mozc 辞書に大きく劣る (Top-1 48.1%)。
+
+```bash
+scripts/fetch-ipadic.sh
+cargo run --release -- dict build --dict data/ipadic -o data/ipadic.dict
+```
+
+### 辞書マージ (NEologd 等)
+
+```bash
+# ベース辞書 + 追加 CSV をマージ
+cargo run -- dict merge --base data/ipadic --extra path/to/neologd/ -o data/merged.dict
+
+# 複数の追加ソースも可能
+cargo run -- dict merge --base data/ipadic --extra extra1.csv --extra extra2/ -o merged.dict
+```
+
+追加 CSV は IPAdic と同じ形式 (13フィールド、カンマ区切り):
+
+```
+表層形,左文脈ID,右文脈ID,コスト,品詞,品詞細分類1,品詞細分類2,品詞細分類3,活用型,活用形,原形,読み,発音
+```
 
 ## C API
 
@@ -192,7 +211,7 @@ target\release\jamo-cli.exe serve --ime --dict data\ipadic.dict
 
 4. Windows の設定 → 時刻と言語 → 言語 → 日本語 → キーボード で「Jamo」を選択。
 
-`--dict` を省くと、カレントディレクトリからの相対パス `data/mozc.dict` → `data/ipadic.dict` の順に辞書を探す。
+`--dict` を省くと、`$JAMO_DICT` → カレントディレクトリからの相対パス `data/mozc.dict`、`data/ipadic.dict` → データホーム (`$XDG_DATA_HOME/jamo/`、`$HOME/.local/share/jamo/`) の順に辞書を探す。
 DLL は未接続なら要求のたびに接続を試みるので、サーバーは IME を選んだ後に起動してもよい。
 
 ### アンインストール
@@ -252,21 +271,32 @@ fcitx5-configtool などで入力メソッド「Jamo」を追加する。IME の
 
 辞書は `$JAMO_DICT` → `~/.local/share/jamo/mozc.dict` → `~/.local/share/jamo/ipadic.dict` の順に探す。
 学習データは `~/.local/share/jamo/user.dat` に保存する。
+辞書が見つからないか開けないときは、Jamo に切り替えたときとキーを打ったときに「Jamo: 辞書が見つかりません (探した場所)」を入力パネルに出し、キーはそのままアプリへ渡す。
 
 ### 操作方法
 
 | キー | 入力中 | 変換中 |
 |------|--------|--------|
 | Space / 変換 | かな漢字変換 | 候補一覧を出して次の候補 |
+| Shift+Space / Shift+変換 | かな漢字変換 | 候補一覧を出して前の候補 |
 | ↑/↓ | — | 候補一覧を出して前/次の候補 |
-| 1-9 | — | 一覧の候補を選択 |
+| PageUp / PageDown | — | 候補一覧を出して前/次のページ |
+| 1-9 | — | 一覧の候補を選び、次の文節へ進む (最後の文節なら確定) |
 | ←/→ | カーソル移動 | 文節移動 |
 | Shift+←/→ | カーソル移動 | 文節伸縮 |
+| Home / End | カーソルを先頭 / 末尾へ | 先頭 / 末尾の文節へ |
+| BackSpace / Delete | カーソルの前 / 後ろを 1 文字消す | BackSpace は変換取消 |
 | Ctrl+↓ | — | フォーカス文節までを確定 |
 | Enter | ひらがなのまま確定 | 確定 |
 | Escape | 入力を破棄 | 変換取消 |
-| F6 / F7 / F9 / F10 | ひらがな / カタカナ / 全角英字 / 半角英字 | 同左 |
+| Ctrl+H / D / B / F / A / E | BackSpace / Delete / ← / → / Home / End と同じ | 同左 |
+| Ctrl+N / G / M / J | ↓ / Escape / Enter / Enter と同じ | 同左 |
+| F6 / F7 / F8 / F9 / F10 | ひらがな / カタカナ / 半角カタカナ / 全角英字 / 半角英字 | 同左 |
+| Ctrl+U / I / O / P / T | F6 / F7 / F8 / F9 / F10 と同じ | 同左 |
+| 無変換 | ひらがな → カタカナ → 半角カタカナ を巡回 | 同左 |
 | Shift+英字 | 英字モード (確定まで英字) | — |
+| 英数字・`,.-?!/[]~` | 読みに入れる | 確定して次の入力を始める |
+| その他の記号・Tab | 読みに入れる (Tab はアプリへ) | 確定してアプリへ渡す |
 
 ## プロジェクト構成
 

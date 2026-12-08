@@ -52,7 +52,8 @@ struct Harness {
     }
 };
 
-void run(Instance *instance) {
+// keyboard-us と jamo を並べ、入力コンテキストを作って jamo に切り替える
+Harness start(Instance *instance) {
     auto group = instance->inputMethodManager().currentGroup();
     group.inputMethodList().clear();
     group.inputMethodList().push_back(InputMethodGroupItem("keyboard-us"));
@@ -67,6 +68,32 @@ void run(Instance *instance) {
     h.ic()->setCapabilityFlags(CapabilityFlag::Preedit);
     FCITX_ASSERT(h.key(Key("Control+space")));
     FCITX_ASSERT(instance->inputMethod(h.ic()) == "jamo");
+    return h;
+}
+
+// 辞書が無いときは、切り替えたときとキーを打ったときに補助テキストで知らせ、
+// キーはアプリへ通す
+void runWithoutDict(Instance *instance) {
+    Harness h = start(instance);
+    auto aux = [&h] { return h.ic()->inputPanel().auxUp().toString(); };
+    const std::string message = "Jamo: 辞書が見つかりません (" TESTING_BINARY_DIR
+                                "/test/no-such.dict)";
+    FCITX_ASSERT(aux() == message) << aux();
+    h.ic()->inputPanel().reset();
+    FCITX_ASSERT(!h.key(Key(FcitxKey_a)));
+    FCITX_ASSERT(aux() == message) << aux();
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().empty());
+    FCITX_ASSERT(!h.key(Key(FcitxKey_Return)));
+    // 切り替えて離れたら消す
+    FCITX_ASSERT(h.key(Key("Control+space")));
+    FCITX_ASSERT(instance->inputMethod(h.ic()) == "keyboard-us");
+    FCITX_ASSERT(aux().empty()) << aux();
+    h.frontend->call<ITestFrontend::destroyInputContext>(h.uuid);
+}
+
+void run(Instance *instance) {
+    Harness h = start(instance);
+    auto *frontend = h.frontend;
 
     // 空のときの Enter はアプリへ通す
     FCITX_ASSERT(!h.key(Key(FcitxKey_Return)));
@@ -138,11 +165,45 @@ void run(Instance *instance) {
     FCITX_ASSERT(list && list->size() >= 2);
     FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() ==
                  list->candidate(1).text().toString());
+    // 文節が 1 つなら、数字キーで選んだ候補をそのまま確定する
     auto first = list->candidate(0).text().toString();
     h.expect(first);
     FCITX_ASSERT(h.key(Key(FcitxKey_1)));
-    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == first);
-    FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().empty());
+
+    // 後ろに文節があれば、選んで一覧を閉じ、次の文節へ進む。最後の文節で選ぶと確定する
+    h.type("kyouhaiitenkidesune");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    auto firstClause = h.focused();
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.focused() != firstClause);
+    FCITX_ASSERT(h.key(Key(FcitxKey_1)));
+    FCITX_ASSERT(!h.ic()->inputPanel().candidateList());
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() ==
+                 "今日はいい天気ですね")
+        << h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.focused() != firstClause && !h.focused().empty());
+    for (int i = 0; i < 10; i++) {
+        FCITX_ASSERT(h.key(Key(FcitxKey_Right)));
+    }
+    FCITX_ASSERT(h.key(Key(FcitxKey_Down)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Up)));
+    FCITX_ASSERT(h.ic()->inputPanel().candidateList());
+    h.expect("今日はいい天気ですね");
+    FCITX_ASSERT(h.key(Key(FcitxKey_1)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().empty());
+
+    // 一覧のページにある候補より大きい数字は、何もせずに受け取る
+    h.type("Rust");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list && list->size() == 4) << list->size();
+    FCITX_ASSERT(h.key(Key(FcitxKey_9)));
+    FCITX_ASSERT(h.ic()->inputPanel().candidateList());
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "Ｒｕｓｔ");
+    h.expect("rust");
+    FCITX_ASSERT(h.key(Key(FcitxKey_3)));
 
     // 文節移動で一覧を閉じる
     h.type("kyouhaiitenkidesune");
@@ -162,6 +223,194 @@ void run(Instance *instance) {
     h.type("a");
     FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
 
+    // 入力中の Shift+Space / Shift+変換 は変換を始める (読みに空白を入れない)
+    h.type("kyou");
+    FCITX_ASSERT(h.key(Key("Shift+space")));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "今日")
+        << h.ic()->inputPanel().clientPreedit().toString();
+    // 変換中の Shift+Space / Shift+変換 は前の候補へ戻る
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list && list->size() >= 3);
+    auto second = list->candidate(1).text().toString();
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == second);
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.key(Key("Shift+space")));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == second)
+        << h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Henkan, KeyState::Shift)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "今日")
+        << h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    h.type("ha");
+    FCITX_ASSERT(h.key(Key(FcitxKey_Henkan, KeyState::Shift)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "今日は")
+        << h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+
+    // 同音語の多い読みは 2 ページ目以降の候補も選べる。PageDown / PageUp は
+    // 一覧を出してページ単位で動き、アプリへは渡さない
+    h.type("kou");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(!h.ic()->inputPanel().candidateList());
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Down)));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list && list->toBulk());
+    FCITX_ASSERT(list->toBulk()->totalSize() > 18) << list->toBulk()->totalSize();
+    FCITX_ASSERT(list->toPageable()->currentPage() == 1);
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() ==
+                 list->toBulk()->candidateFromAll(9).text().toString());
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Down)));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list->toPageable()->currentPage() == 2);
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Up)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Up)));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list->toPageable()->currentPage() == 0);
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() ==
+                 list->toBulk()->candidateFromAll(0).text().toString());
+    // 先頭ページの PageUp は最後のページへ回る
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Up)));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list->toPageable()->currentPage() ==
+                 list->toPageable()->totalPages() - 1);
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    // 入力中の PageDown / PageUp もアプリへ渡さない
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Down)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Page_Up)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+
+    // 変換中に合成を始めない文字 (括弧など) を打つと、確定してからアプリへ通す
+    h.type("kyou");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    h.expect("今日");
+    FCITX_ASSERT(!h.key(Key(FcitxKey_parenleft)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().empty());
+    // Tab も同じ (preedit に制御文字を入れない)
+    h.type("kyou");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    h.expect("今日");
+    FCITX_ASSERT(!h.key(Key(FcitxKey_Tab)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().empty());
+    // 入力中の Tab は preedit に入れない
+    h.type("ka");
+    h.key(Key(FcitxKey_Tab));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "か")
+        << h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+
+    // F10 は打った綴りに戻す (かなからの逆変換の kat にしない)
+    h.expect("cat");
+    h.type("cat");
+    FCITX_ASSERT(h.key(Key(FcitxKey_F10)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
+
+    // F8 で半角カタカナ
+    h.expect("ｶﾞｯｺｳ");
+    h.type("gakkou");
+    FCITX_ASSERT(h.key(Key(FcitxKey_F8)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
+
+    // 無変換は ひらがな → 全角カタカナ → 半角カタカナ を巡回する
+    h.type("kana");
+    FCITX_ASSERT(h.key(Key(FcitxKey_Muhenkan)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "カナ");
+    FCITX_ASSERT(h.key(Key(FcitxKey_Muhenkan)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "ｶﾅ");
+    FCITX_ASSERT(h.key(Key(FcitxKey_Muhenkan)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "かな");
+    FCITX_ASSERT(h.key(Key(FcitxKey_Muhenkan)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "カナ");
+    // 変換し直したあとの無変換は全角カタカナから始める
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Muhenkan)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == "カナ")
+        << h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+
+    // Ctrl+U / I / O / P / T は F6 / F7 / F8 / F9 / F10 と同じ
+    h.type("kana");
+    auto preedit = [&h] {
+        return h.ic()->inputPanel().clientPreedit().toString();
+    };
+    FCITX_ASSERT(h.key(Key("Control+i")));
+    FCITX_ASSERT(preedit() == "カナ") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+o")));
+    FCITX_ASSERT(preedit() == "ｶﾅ") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+u")));
+    FCITX_ASSERT(preedit() == "かな") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+t")));
+    FCITX_ASSERT(preedit() == "kana") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+p")));
+    FCITX_ASSERT(preedit() == "ｋａｎａ") << preedit();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+
+    // 入力中の Ctrl+B / F / A / E / H / D / G は ← / → / Home / End / BackSpace /
+    // Delete / Escape と同じ (アプリへ渡さない)
+    auto cursor = [&h] {
+        return h.ic()->inputPanel().clientPreedit().cursor();
+    };
+    h.type("kyouha");
+    FCITX_ASSERT(h.key(Key("Control+b")));
+    FCITX_ASSERT(cursor() == 9) << cursor();
+    FCITX_ASSERT(h.key(Key("Control+f")));
+    FCITX_ASSERT(cursor() == 12) << cursor();
+    FCITX_ASSERT(h.key(Key("Control+a")));
+    FCITX_ASSERT(cursor() == 0) << cursor();
+    FCITX_ASSERT(h.key(Key("Control+e")));
+    FCITX_ASSERT(cursor() == 12) << cursor();
+    FCITX_ASSERT(h.key(Key("Control+h")));
+    FCITX_ASSERT(preedit() == "きょう") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+a")));
+    FCITX_ASSERT(h.key(Key("Control+d")));
+    FCITX_ASSERT(preedit() == "ょう") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+n")));
+    FCITX_ASSERT(h.key(Key("Control+g")));
+    FCITX_ASSERT(preedit().empty());
+    // Ctrl+M / Ctrl+J は Enter と同じ
+    h.expect("にほんご");
+    h.type("nihongo");
+    FCITX_ASSERT(h.key(Key("Control+m")));
+    h.expect("今日");
+    h.type("kyou");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.key(Key("Control+j")));
+
+    // 変換中の Ctrl+A / E (Home / End) は先頭 / 末尾の文節、Ctrl+N は次の候補、
+    // Ctrl+H / G は変換取消
+    h.type("kyouhaiitenkidesune");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    auto head = h.focused();
+    FCITX_ASSERT(h.key(Key("Control+e")));
+    auto tail = h.focused();
+    FCITX_ASSERT(tail != head && preedit().ends_with(tail)) << tail;
+    FCITX_ASSERT(h.key(Key("Control+a")));
+    FCITX_ASSERT(h.focused() == head);
+    FCITX_ASSERT(h.key(Key(FcitxKey_End)));
+    FCITX_ASSERT(h.focused() == tail);
+    FCITX_ASSERT(h.key(Key(FcitxKey_Home)));
+    FCITX_ASSERT(h.focused() == head);
+    FCITX_ASSERT(h.key(Key("Control+b")));
+    FCITX_ASSERT(h.key(Key("Control+f")));
+    FCITX_ASSERT(h.focused() != head);
+    FCITX_ASSERT(h.key(Key("Control+a")));
+    FCITX_ASSERT(h.key(Key("Control+n")));
+    list = h.ic()->inputPanel().candidateList();
+    FCITX_ASSERT(list && h.focused() == list->candidate(1).text().toString());
+    FCITX_ASSERT(h.key(Key("Control+h")));
+    FCITX_ASSERT(preedit() == "きょうはいいてんきですね") << preedit();
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.key(Key("Control+g")));
+    FCITX_ASSERT(preedit() == "きょうはいいてんきですね") << preedit();
+    FCITX_ASSERT(h.key(Key("Control+g")));
+    FCITX_ASSERT(preedit().empty());
+    // 未入力のときの Ctrl+英字はアプリへ通す
+    FCITX_ASSERT(!h.key(Key("Control+a")));
+
     // 入力中に IME を切り替えると確定される
     h.expect("にほん");
     h.type("nihon");
@@ -173,12 +422,17 @@ void run(Instance *instance) {
 
 } // namespace
 
-int main() {
-    if (!std::filesystem::exists(TESTING_DICT)) {
+// 引数 --no-dict を付けると、辞書が無いときの動きを確かめる
+int main(int argc, char **argv0) {
+    const bool noDict = argc > 1 && std::string(argv0[1]) == "--no-dict";
+    if (noDict) {
+        setenv("JAMO_DICT", TESTING_BINARY_DIR "/test/no-such.dict", 1);
+    } else if (!std::filesystem::exists(TESTING_DICT)) {
         FCITX_INFO() << "Skipping: dictionary not found " << TESTING_DICT;
         return 77;
+    } else {
+        setenv("JAMO_DICT", TESTING_DICT, 1);
     }
-    setenv("JAMO_DICT", TESTING_DICT, 1);
     // 学習データは実行ごとに空から始める
     std::filesystem::remove_all(TESTING_BINARY_DIR "/test/xdg");
     setenv("XDG_DATA_HOME", TESTING_BINARY_DIR "/test/xdg", 1);
@@ -191,8 +445,8 @@ int main() {
     Log::setLogRule("default=5,jamo=5");
     Instance instance(FCITX_ARRAY_SIZE(argv), argv);
     instance.addonManager().registerDefaultLoader(nullptr);
-    instance.eventDispatcher().schedule([&instance]() {
-        run(&instance);
+    instance.eventDispatcher().schedule([&instance, noDict]() {
+        noDict ? runWithoutDict(&instance) : run(&instance);
         instance.exit();
     });
     instance.exec();

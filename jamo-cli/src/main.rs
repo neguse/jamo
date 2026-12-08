@@ -1,5 +1,6 @@
 use std::env;
-use std::path::Path;
+use std::io::{BufRead, IsTerminal};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -11,45 +12,117 @@ mod bench;
 mod ime_server;
 mod serve;
 
+/// サブコマンドの名前と使い方 (1 行目が Usage: の続き。複数行は形ごとに 1 行)
+const COMMANDS: &[(&str, &[&str])] = &[
+    (
+        "convert",
+        &["convert [--dict DIR] [<text>...]  かな漢字変換 (<text> を省くと標準入力を 1 行ずつ)"],
+    ),
+    (
+        "candidates",
+        &[
+            "candidates [--dict DIR] [-n N] <input>...  変換の文節と候補を JSON で (入力はローマ字かかな)",
+        ],
+    ),
+    (
+        "reading",
+        &["reading [--dict DIR] [--json] <text>...  逆変換 (漢字かな交じり → 読み)"],
+    ),
+    (
+        "serve",
+        &[
+            "serve [--dict DIR] [--port N]  HTTPサーバー起動",
+            "serve --ime [--dict DIR]       IME IPCサーバー起動",
+        ],
+    ),
+    (
+        "dict",
+        &[
+            "dict build [--dict DIR] -o <output>  辞書バイナリ構築 (DIR に id.def があれば mozc 形式)",
+            "dict merge --base <dir> --extra <path>... -o <output>  辞書マージ",
+            "dict info <dict>               辞書バイナリのセクション別内訳",
+        ],
+    ),
+    (
+        "bench",
+        &["bench [--dict DIR] [--repeat N] <corpus.tsv>  精度・レイテンシ・メモリ計測"],
+    ),
+];
+
+fn is_help_flag(arg: &str) -> bool {
+    arg == "--help" || arg == "-h"
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
 
-    if args.len() < 2 {
-        print_usage();
+    let Some(command) = args.get(1) else {
+        eprint!("{}", usage());
         std::process::exit(1);
+    };
+    match command.as_str() {
+        "-h" | "--help" => {
+            print!("{}", usage());
+            return;
+        }
+        "-V" | "--version" => {
+            println!("jamo {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        _ => {}
+    }
+    let rest = &args[2..];
+    // サブコマンドの --help は、文字列や辞書として読む前に見る
+    if rest.iter().any(|a| is_help_flag(a))
+        && let Some(text) = command_usage(command)
+    {
+        print!("{text}");
+        return;
     }
 
-    match args[1].as_str() {
-        "convert" => cmd_convert(&args[2..]),
-        "candidates" => cmd_candidates(&args[2..]),
-        "reading" => cmd_reading(&args[2..]),
-        "serve" => cmd_serve(&args[2..]),
-        "dict" => cmd_dict(&args[2..]),
-        "bench" => cmd_bench(&args[2..]),
+    match command.as_str() {
+        "convert" => cmd_convert(rest),
+        "candidates" => cmd_candidates(rest),
+        "reading" => cmd_reading(rest),
+        "serve" => cmd_serve(rest),
+        "dict" => cmd_dict(rest),
+        "bench" => cmd_bench(rest),
         _ => {
-            eprintln!("Unknown command: {}", args[1]);
-            print_usage();
+            eprintln!("Unknown command: {command}");
+            eprint!("{}", usage());
             std::process::exit(1);
         }
     }
 }
 
-fn print_usage() {
-    eprintln!("Usage: jamo <command> [args]");
-    eprintln!("Commands:");
-    eprintln!("  convert [--dict DIR] <text>   かな漢字変換");
-    eprintln!(
-        "  candidates [--dict DIR] [-n N] <input>...  変換の文節と候補を JSON で (入力はローマ字かかな)"
+/// 全体の使い方
+fn usage() -> String {
+    let mut text = String::from("Usage: jamo <command> [args]\nCommands:\n");
+    for line in COMMANDS.iter().flat_map(|(_, lines)| lines.iter()) {
+        text.push_str(&format!("  {line}\n"));
+    }
+    text.push_str(
+        "  -h, --help                     この使い方 (<command> --help でコマンドごと)\n",
     );
-    eprintln!("  reading [--dict DIR] [--json] <text>...  逆変換 (漢字かな交じり → 読み)");
-    eprintln!("  serve [--dict DIR] [--port N]  HTTPサーバー起動");
-    eprintln!("  serve --ime [--dict DIR]       IME IPCサーバー起動");
-    eprintln!(
-        "  dict build [--dict DIR] -o <output>  辞書バイナリ構築 (DIR に id.def があれば mozc 形式)"
-    );
-    eprintln!("  dict merge --base <dir> --extra <path>... -o <output>  辞書マージ");
-    eprintln!("  dict info <dict>               辞書バイナリのセクション別内訳");
-    eprintln!("  bench [--dict DIR] [--repeat N] <corpus.tsv>  精度・レイテンシ・メモリ計測");
+    text.push_str("  -V, --version                  バージョン\n");
+    text
+}
+
+/// サブコマンドの使い方 (知らないコマンドは None)
+fn command_usage(command: &str) -> Option<String> {
+    let (_, lines) = COMMANDS.iter().find(|(name, _)| *name == command)?;
+    let mut text = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        let head = if i == 0 { "Usage:" } else { "      " };
+        text.push_str(&format!("{head} jamo {line}\n"));
+    }
+    Some(text)
+}
+
+/// 引数が足りないとき: サブコマンドの使い方を標準エラーに出して失敗する
+fn exit_with_usage(command: &str) -> ! {
+    eprint!("{}", command_usage(command).unwrap_or_else(usage));
+    std::process::exit(1);
 }
 
 /// 引数から --dict DIR を抽出。残りの引数も返す。
@@ -95,64 +168,107 @@ fn open_binary(path: &Path) -> BinDict {
     })
 }
 
+/// 指定された辞書 (--dict か $JAMO_DICT) を開く。拡張子を .dict にしたバイナリがあれば
+/// それを、なければ辞書ソースのディレクトリとして読む。どちらも無ければ失敗する
+fn open_named_dict(path: &str) -> BinDict {
+    let bin_path = Path::new(path).with_extension("dict");
+    if bin_path.exists() {
+        open_binary(&bin_path)
+    } else if Path::new(path).is_dir() {
+        build_source_dir(Path::new(path))
+    } else {
+        eprintln!("Error: dictionary not found: {path}");
+        std::process::exit(1);
+    }
+}
+
+/// インストールした辞書を置くディレクトリ (fcitx5 アドオンと同じ場所)
+fn data_home() -> Option<PathBuf> {
+    match env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        Some(xdg) => Some(PathBuf::from(xdg).join("jamo")),
+        None => env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| PathBuf::from(home).join(".local/share/jamo")),
+    }
+}
+
+/// 辞書を探して開く。順に: --dict、$JAMO_DICT、カレントからの data/ のバイナリ、
+/// データホームのバイナリ、カレントからの data/ の辞書ソース。
+/// 同じ場所では mozc 辞書を IPAdic より先に見る
 fn load_dict(dict_path: Option<&str>) -> Arc<BinDict> {
     let start = Instant::now();
+    let dict = find_dict(dict_path);
+    eprintln!("Loaded in {:.2}s", start.elapsed().as_secs_f64());
+    Arc::new(dict)
+}
 
-    // バイナリ辞書を優先
-    if let Some(path) = dict_path {
-        let bin_path = Path::new(path).with_extension("dict");
-        let dict = if bin_path.exists() {
-            open_binary(&bin_path)
-        } else {
-            build_source_dir(Path::new(path))
-        };
-        eprintln!("Loaded in {:.2}s", start.elapsed().as_secs_f64());
-        return Arc::new(dict);
+fn find_dict(dict_path: Option<&str>) -> BinDict {
+    let from_env = env::var("JAMO_DICT").ok().filter(|v| !v.is_empty());
+    if let Some(path) = dict_path.or(from_env.as_deref()) {
+        return open_named_dict(path);
     }
 
-    // デフォルトパスを試す (バイナリ優先、mozc 辞書があればそちらを優先)
-    let bin_candidates = [
-        "data/mozc.dict",
-        "../data/mozc.dict",
-        "data/ipadic.dict",
-        "../data/ipadic.dict",
-    ];
-    for p in bin_candidates {
-        if Path::new(p).exists() {
-            let dict = open_binary(Path::new(p));
-            eprintln!("Loaded in {:.2}s", start.elapsed().as_secs_f64());
-            return Arc::new(dict);
-        }
+    const NAMES: [&str; 2] = ["mozc", "ipadic"];
+    let local: Vec<PathBuf> = NAMES
+        .iter()
+        .flat_map(|name| [format!("data/{name}"), format!("../data/{name}")])
+        .map(PathBuf::from)
+        .collect();
+    let installed: Vec<PathBuf> = data_home()
+        .into_iter()
+        .flat_map(|home| NAMES.map(|name| home.join(name)))
+        .collect();
+    let binaries: Vec<PathBuf> = local
+        .iter()
+        .chain(&installed)
+        .map(|p| p.with_extension("dict"))
+        .collect();
+    if let Some(path) = binaries.iter().find(|p| p.exists()) {
+        return open_binary(path);
     }
-
-    let candidates = ["data/mozc", "../data/mozc", "data/ipadic", "../data/ipadic"];
-    for p in candidates {
-        if Path::new(p).exists() {
-            let dict = Arc::new(build_source_dir(Path::new(p)));
-            eprintln!("Loaded in {:.2}s", start.elapsed().as_secs_f64());
-            return dict;
-        }
+    if let Some(dir) = local.iter().find(|p| p.exists()) {
+        return build_source_dir(dir);
     }
 
     eprintln!("Error: no dictionary available");
-    eprintln!("Hint: download IPAdic to data/ipadic/ or use --dict <path>");
+    eprintln!("Hint: pass --dict <path>, set $JAMO_DICT, or put a dictionary at one of:");
+    for path in &binaries {
+        eprintln!("  {}", path.display());
+    }
+    eprintln!(
+        "Build one with: scripts/fetch-mozc.sh && jamo dict build --dict data/mozc -o data/mozc.dict"
+    );
     std::process::exit(1);
 }
 
+/// 引数の文字列を順に変換して 1 行ずつ出す。引数が無く標準入力がパイプやファイルなら、
+/// 標準入力を 1 行ずつ変換する (空行は空行のまま)
 fn cmd_convert(args: &[String]) {
-    let (dict_path, rest) = parse_dict_arg(args);
-
-    if rest.is_empty() {
-        eprintln!("Usage: jamo convert [--dict DIR] <text>");
-        std::process::exit(1);
+    let (dict_path, texts) = parse_dict_arg(args);
+    let from_stdin = texts.is_empty();
+    if from_stdin && std::io::stdin().is_terminal() {
+        exit_with_usage("convert");
     }
 
     let dict = load_dict(dict_path.as_deref());
-    let input = &rest[0];
-    let result = jamo_core::convert_with_conn(input, dict.as_ref(), dict.as_ref());
-
-    let text: String = result.segments.iter().map(|s| s.surface.as_str()).collect();
-    println!("{text}");
+    let convert = |input: &str| {
+        let result = jamo_core::convert_with_conn(input, dict.as_ref(), dict.as_ref());
+        let text: String = result.segments.iter().map(|s| s.surface.as_str()).collect();
+        println!("{text}");
+    };
+    if !from_stdin {
+        texts.iter().for_each(|text| convert(text));
+        return;
+    }
+    for line in std::io::stdin().lock().lines() {
+        match line {
+            Ok(line) => convert(line.trim_end_matches('\r')),
+            Err(e) => {
+                eprintln!("Error: failed to read stdin: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 }
 
 /// 入力ごとに、IME のセッションで変換したときの文節と候補を 1 行の JSON で出す。
@@ -173,8 +289,7 @@ fn cmd_candidates(args: &[String]) {
         }
     }
     if inputs.is_empty() {
-        eprintln!("Usage: jamo candidates [--dict DIR] [-n N] <input>...");
-        std::process::exit(1);
+        exit_with_usage("candidates");
     }
 
     let dict = load_dict(dict_path.as_deref());
@@ -206,8 +321,7 @@ fn cmd_reading(args: &[String]) {
     let json = rest.iter().any(|a| a == "--json");
     let texts: Vec<&String> = rest.iter().filter(|a| *a != "--json").collect();
     if texts.is_empty() {
-        eprintln!("Usage: jamo reading [--dict DIR] [--json] <text>...");
-        std::process::exit(1);
+        exit_with_usage("reading");
     }
 
     let dict = load_dict(dict_path.as_deref());
@@ -241,8 +355,7 @@ fn cmd_bench(args: &[String]) {
         }
     }
     let Some(corpus) = corpus else {
-        eprintln!("Usage: jamo bench [--dict DIR] [--repeat N] <corpus.tsv>");
-        std::process::exit(1);
+        exit_with_usage("bench");
     };
 
     let start = Instant::now();
@@ -289,10 +402,7 @@ fn cmd_serve(args: &[String]) {
 
 fn cmd_dict(args: &[String]) {
     if args.is_empty() {
-        eprintln!("Usage:");
-        eprintln!("  jamo dict build [--dict DIR] -o <output>");
-        eprintln!("  jamo dict merge --base <dir> --extra <path>... -o <output>");
-        std::process::exit(1);
+        exit_with_usage("dict");
     }
 
     match args[0].as_str() {
@@ -301,7 +411,7 @@ fn cmd_dict(args: &[String]) {
         "info" => cmd_dict_info(&args[1..]),
         _ => {
             eprintln!("Unknown dict subcommand: {}", args[0]);
-            std::process::exit(1);
+            exit_with_usage("dict");
         }
     }
 }

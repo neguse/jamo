@@ -4,9 +4,9 @@ const UNKNOWN_WORD_COST: i64 = 30_000;
 /// 辞書に数詞がないときの数字列ノードのコスト (1文字未知語の連鎖より十分良い)
 const NUMBER_FALLBACK_COST: i64 = 5_000;
 
-/// 数字列ノードの (left_id, right_id, word_cost)。
+/// 数字列・英字列ノードの (left_id, right_id, word_cost)。
 /// 辞書の数詞エントリ ("1" か「一」) から品詞 ID とコストを借りる
-fn number_template(dict: &dyn Dictionary) -> (u16, u16, i64) {
+fn token_template(dict: &dyn Dictionary) -> (u16, u16, i64) {
     for (yomi, surface) in [("1", "1"), ("いち", "一")] {
         let found = dict
             .common_prefix_search(yomi)
@@ -100,19 +100,24 @@ impl Lattice {
 
         // 各文字位置から辞書引き。未知語でも入力を落とさないため、1文字未知語ノードも入れる。
         let char_positions: Vec<(usize, char)> = input.char_indices().collect();
-        let number = input
+        let token = input
             .bytes()
-            .any(|b| b.is_ascii_digit())
-            .then(|| number_template(dict));
+            .any(|b| b.is_ascii_alphanumeric())
+            .then(|| token_template(dict));
         for (i, &(char_start, ch)) in char_positions.iter().enumerate() {
             let remaining = &input[char_start..];
 
-            // 数字列は 1 トークン (2026 が 2|0|2|6 に割れないように)
-            if let Some((left_id, right_id, cost)) = number
-                && ch.is_ascii_digit()
-                && !(i > 0 && char_positions[i - 1].1.is_ascii_digit())
+            // 数字列と英字列はそれぞれ 1 トークン (2026 が 2|0|2|6 に、Rust が R|u|s|t に割れないように)
+            let in_run: fn(&char) -> bool = if ch.is_ascii_digit() {
+                char::is_ascii_digit
+            } else {
+                char::is_ascii_alphabetic
+            };
+            if let Some((left_id, right_id, cost)) = token
+                && in_run(&ch)
+                && !(i > 0 && in_run(&char_positions[i - 1].1))
             {
-                let run_len = remaining.bytes().take_while(u8::is_ascii_digit).count();
+                let run_len = remaining.chars().take_while(in_run).count();
                 nodes.push(Node::word(
                     char_start,
                     char_start + run_len,
@@ -250,6 +255,24 @@ mod tests {
         let eos = &lattice.nodes[lattice.eos_index()];
         assert_eq!(eos.start, 9); // "きょう" = 9 bytes
         assert_eq!(eos.end, 9);
+    }
+
+    #[test]
+    fn test_lattice_ascii_alpha_run_is_one_node() {
+        let dict = HashMapDict::test_dict();
+        let lattice = Lattice::build("きょうRust2026", &dict);
+        let word = |start: usize, end: usize| {
+            lattice
+                .nodes
+                .iter()
+                .find(|n| n.start == start && n.end == end)
+                .map(|n| n.surface.as_str())
+        };
+        assert_eq!(word(9, 13), Some("Rust"));
+        assert_eq!(word(13, 17), Some("2026"));
+        // 英字列と数字列は別のトークン。列の途中からは始めない
+        assert_eq!(word(9, 17), None);
+        assert_eq!(word(10, 13), None);
     }
 
     #[test]

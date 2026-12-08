@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <utility>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/log.h>
 #include <fcitx-utils/utf8.h>
@@ -30,9 +31,10 @@ FCITX_DEFINE_LOG_CATEGORY(jamo_log, "jamo");
 #define JAMO_INFO() FCITX_LOGC(jamo_log, Info)
 #define JAMO_ERROR() FCITX_LOGC(jamo_log, Error)
 
-// 文節ごとの候補数 (辞書候補の上限)、候補一覧の 1 ページ件数
-constexpr uint32_t kNBest = 9;
+// 候補一覧の 1 ページ件数、文節ごとの候補数 (辞書候補の上限。同音語の多い読みでも
+// 2 ページ目以降から選べるだけ取る)
 constexpr int kPageSize = 9;
+constexpr uint32_t kNBest = kPageSize * 5;
 constexpr auto kSaveInterval = std::chrono::seconds(30);
 
 namespace fs = std::filesystem;
@@ -68,6 +70,36 @@ bool startsComposition(uint32_t c) {
                                          std::string_view::npos;
 }
 
+// 変換キー (Space / 変換)。Shift は呼び出し側で見分ける
+bool isConvertKey(const Key &key, KeyStates states = KeyStates()) {
+    return key.check(FcitxKey_space, states) ||
+           key.check(FcitxKey_Henkan, states);
+}
+
+// Ctrl+英字か。fcitx5 は修飾つきの英字を大文字の keysym に正規化して渡すので、
+// 比べる側も同じ正規化を通す
+bool isCtrl(const Key &key, KeySym sym) {
+    return key.check(Key(sym, KeyState::Ctrl).normalize());
+}
+
+// Ctrl+英字の編集キー (MS-IME / Emacs 式) を、同じ働きの単独キーに読み替える。
+// 合成中にアプリへ渡ると、端末などが自分の操作として受け取ってしまう
+Key editKey(const Key &key) {
+    static const std::pair<KeySym, KeySym> table[] = {
+        {FcitxKey_h, FcitxKey_BackSpace}, {FcitxKey_d, FcitxKey_Delete},
+        {FcitxKey_b, FcitxKey_Left},      {FcitxKey_f, FcitxKey_Right},
+        {FcitxKey_a, FcitxKey_Home},      {FcitxKey_e, FcitxKey_End},
+        {FcitxKey_n, FcitxKey_Down},      {FcitxKey_g, FcitxKey_Escape},
+        {FcitxKey_m, FcitxKey_Return},    {FcitxKey_j, FcitxKey_Return},
+    };
+    for (auto [from, to] : table) {
+        if (isCtrl(key, from)) {
+            return Key(to);
+        }
+    }
+    return key;
+}
+
 // 修飾キー (Ctrl/Alt/Super) なしで打たれた文字。文字でなければ 0
 uint32_t typedChar(const Key &key) {
     if (key.states().testAny(
@@ -98,6 +130,7 @@ private:
     bool handleInput(const Key &key);
     bool handleConverting(const Key &key);
     void moveCandidate(int delta);
+    void movePage(int delta);
     void commitString(const std::string &text);
     void update();
 
@@ -140,8 +173,16 @@ public:
         }
     }
 
+    void activate(const InputMethodEntry &,
+                  InputContextEvent &event) override {
+        if (!engine_) {
+            showDictError(event.inputContext());
+        }
+    }
     void keyEvent(const InputMethodEntry &, KeyEvent &event) override {
         if (!engine_) {
+            // 変換できないのでキーはアプリへ通し、理由だけ知らせる
+            showDictError(event.inputContext());
             return;
         }
         event.inputContext()->propertyFor(&factory_)->keyEvent(event);
@@ -149,6 +190,7 @@ public:
     void deactivate(const InputMethodEntry &,
                     InputContextEvent &event) override {
         if (!engine_) {
+            clearPanel(event.inputContext());
             return;
         }
         auto *state = event.inputContext()->propertyFor(&factory_);
@@ -161,6 +203,7 @@ public:
     }
     void reset(const InputMethodEntry &, InputContextEvent &event) override {
         if (!engine_) {
+            clearPanel(event.inputContext());
             return;
         }
         event.inputContext()->propertyFor(&factory_)->commit();
@@ -181,14 +224,25 @@ private:
     void loadEngine() {
         auto dict = findDict();
         if (dict.empty() || !(engine_ = jamo_engine_open(dict.c_str()))) {
-            JAMO_ERROR() << "failed to load dictionary: "
-                         << (dict.empty() ? dataHome() / "mozc.dict" : dict);
+            auto expected = dict.empty() ? dataHome() / "mozc.dict" : dict;
+            JAMO_ERROR() << "failed to load dictionary: " << expected;
+            dictError_ =
+                "Jamo: 辞書が見つかりません (" + expected.string() + ")";
             return;
         }
         JAMO_INFO() << "loaded dictionary " << dict;
         if (fs::exists(userDataPath())) {
             jamo_engine_load_user_data(engine_, userDataPath().c_str());
         }
+    }
+    // 辞書が無いと何を打っても素通しになるので、入力パネルの補助テキストで理由を出す
+    void showDictError(InputContext *ic) {
+        ic->inputPanel().setAuxUp(Text(dictError_));
+        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+    }
+    static void clearPanel(InputContext *ic) {
+        ic->inputPanel().reset();
+        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
     }
     static fs::path userDataPath() { return dataHome() / "user.dat"; }
     void saveUserData() {
@@ -201,6 +255,8 @@ private:
     }
 
     jamo_engine_t *engine_ = nullptr;
+    // 辞書を開けなかったときに出す文 (探した場所つき)
+    std::string dictError_;
     std::chrono::steady_clock::time_point lastSave_;
     FactoryFor<JamoState> factory_{
         [this](InputContext &ic) { return new JamoState(this, &ic); }};
@@ -224,8 +280,14 @@ void JamoState::keyEvent(KeyEvent &event) {
         }
         return;
     }
-    if (handleTransform(key) ||
-        (converting() ? handleConverting(key) : handleInput(key))) {
+    if (handleTransform(key)) {
+        event.filterAndAccept();
+        return;
+    }
+    const Key edit = editKey(key);
+    if (converting() ? handleConverting(edit) : handleInput(edit)) {
+        // 文字種変換の巡回は、ほかの操作を挟んだら最初から
+        lastTransform_ = -1;
         event.filterAndAccept();
     }
 }
@@ -236,14 +298,23 @@ bool JamoState::handleTransform(const Key &key) {
         kind = lastTransform_ == JAMO_TRANSFORM_KATAKANA
                    ? JAMO_TRANSFORM_HIRAGANA
                    : JAMO_TRANSFORM_KATAKANA;
-    } else if (key.check(FcitxKey_F6) || key.check(FcitxKey_u, KeyState::Ctrl)) {
+    } else if (key.check(FcitxKey_Muhenkan)) {
+        // ひらがな → 全角カタカナ → 半角カタカナ を巡回する (MS-IME の無変換)
+        kind = lastTransform_ == JAMO_TRANSFORM_KATAKANA
+                   ? JAMO_TRANSFORM_HALF_KATAKANA
+                   : lastTransform_ == JAMO_TRANSFORM_HALF_KATAKANA
+                         ? JAMO_TRANSFORM_HIRAGANA
+                         : JAMO_TRANSFORM_KATAKANA;
+    } else if (key.check(FcitxKey_F6) || isCtrl(key, FcitxKey_u)) {
         kind = JAMO_TRANSFORM_HIRAGANA;
-    } else if (key.check(FcitxKey_F7) || key.check(FcitxKey_i, KeyState::Ctrl)) {
+    } else if (key.check(FcitxKey_F7) || isCtrl(key, FcitxKey_i)) {
         kind = JAMO_TRANSFORM_KATAKANA;
-    } else if (key.check(FcitxKey_F9) || key.check(FcitxKey_p, KeyState::Ctrl)) {
+    } else if (key.check(FcitxKey_F8) || isCtrl(key, FcitxKey_o)) {
+        kind = JAMO_TRANSFORM_HALF_KATAKANA;
+    } else if (key.check(FcitxKey_F9) || isCtrl(key, FcitxKey_p)) {
         kind = JAMO_TRANSFORM_WIDE_ALPHA;
     } else if (key.check(FcitxKey_F10) ||
-               key.check(FcitxKey_t, KeyState::Ctrl)) {
+               isCtrl(key, FcitxKey_t)) {
         kind = JAMO_TRANSFORM_HALF_ALPHA;
     } else {
         return false;
@@ -256,7 +327,8 @@ bool JamoState::handleTransform(const Key &key) {
 }
 
 bool JamoState::handleInput(const Key &key) {
-    if (key.check(FcitxKey_space) || key.check(FcitxKey_Henkan)) {
+    // Shift を押したままの Space も変換にする (空白として読みに入れない)
+    if (isConvertKey(key) || isConvertKey(key, KeyState::Shift)) {
         jamo_session_convert(session_, kNBest);
         listShown_ = false;
     } else if (key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter)) {
@@ -279,11 +351,14 @@ bool JamoState::handleInput(const Key &key) {
         jamo_session_set_cursor(session_, 0);
     } else if (key.check(FcitxKey_End)) {
         jamo_session_set_cursor(session_, UINT32_MAX);
-    } else if (key.check(FcitxKey_Up) || key.check(FcitxKey_Down)) {
+    } else if (key.check(FcitxKey_Up) || key.check(FcitxKey_Down) ||
+               key.check(FcitxKey_Page_Up) || key.check(FcitxKey_Page_Down)) {
+        // 合成中はアプリのカーソルやスクロールを動かさない
         return true;
-    } else if (uint32_t c = typedChar(key)) {
+    } else if (uint32_t c = typedChar(key); c >= 0x20) {
         jamo_session_feed(session_, c);
     } else {
+        // Tab などの制御文字は preedit に入れない
         return false;
     }
     update();
@@ -296,11 +371,15 @@ bool JamoState::handleConverting(const Key &key) {
     if (key.check(FcitxKey_Down, KeyState::Ctrl)) {
         commitString(str(jamo_session_commit_prefix(session_)));
         listShown_ = false;
-    } else if (key.check(FcitxKey_space) || key.check(FcitxKey_Henkan) ||
-               key.check(FcitxKey_Down)) {
+    } else if (isConvertKey(key) || key.check(FcitxKey_Down)) {
         moveCandidate(1);
-    } else if (key.check(FcitxKey_Up)) {
+    } else if (isConvertKey(key, KeyState::Shift) || key.check(FcitxKey_Up)) {
         moveCandidate(-1);
+    } else if (key.check(FcitxKey_Page_Down)) {
+        // FcitxKey_Next / FcitxKey_Prior は Page_Down / Page_Up と同じ keysym
+        movePage(1);
+    } else if (key.check(FcitxKey_Page_Up)) {
+        movePage(-1);
     } else if (key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter)) {
         commit();
         return true;
@@ -320,15 +399,26 @@ bool JamoState::handleConverting(const Key &key) {
             jamo_session_set_focus(session_, focus + 1);
         }
         listShown_ = false;
+    } else if (key.check(FcitxKey_Home)) {
+        jamo_session_set_focus(session_, 0);
+        listShown_ = false;
+    } else if (key.check(FcitxKey_End)) {
+        jamo_session_set_focus(session_, clauses > 0 ? clauses - 1 : 0);
+        listShown_ = false;
     } else if (listShown_ && key.sym() >= FcitxKey_1 &&
                key.sym() <= FcitxKey_9 &&
                !key.states().testAny(KeyState::SimpleMask)) {
+        // 一覧の今のページの番号。ページに無い番号は何もしない
         int page = jamo_session_selected(session_, focus) / kPageSize;
         selectCandidate(page * kPageSize + (key.sym() - FcitxKey_1));
         return true;
     } else if (uint32_t c = typedChar(key)) {
-        // 変換中の文字入力は確定して次の入力を始める
+        // 変換中の文字入力は確定する。合成を始める文字なら次の入力を始め、
+        // 括弧や Tab など未入力のとき素通しする文字は、確定に続けてアプリへ渡す
         commit();
+        if (!startsComposition(c)) {
+            return false;
+        }
         lastTransform_ = -1;
         jamo_session_feed(session_, c);
     } else {
@@ -348,10 +438,32 @@ void JamoState::moveCandidate(int delta) {
     }
 }
 
+// 前後のページの先頭の候補へ動く (端では反対の端へ回る)
+void JamoState::movePage(int delta) {
+    listShown_ = true;
+    auto focus = static_cast<uint32_t>(jamo_session_focus(session_));
+    int n = jamo_session_candidate_count(session_, focus);
+    if (n > 0) {
+        int pages = (n + kPageSize - 1) / kPageSize;
+        int page = jamo_session_selected(session_, focus) / kPageSize;
+        jamo_session_select(session_, focus,
+                            (page + delta + pages) % pages * kPageSize);
+    }
+}
+
+// 一覧から候補を選ぶ (数字キー、クリック)。一覧を閉じ、後ろに文節があれば次の文節へ
+// 進み、最後の文節なら確定する。候補が無い番号なら何もしない
 void JamoState::selectCandidate(int index) {
     auto focus = static_cast<uint32_t>(jamo_session_focus(session_));
-    if (jamo_session_select(session_, focus, index) == JAMO_OK) {
+    if (jamo_session_select(session_, focus, index) != JAMO_OK) {
+        return;
+    }
+    listShown_ = false;
+    if (static_cast<int32_t>(focus) + 1 < jamo_session_clause_count(session_)) {
+        jamo_session_set_focus(session_, focus + 1);
         update();
+    } else {
+        commit();
     }
 }
 

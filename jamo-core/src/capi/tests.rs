@@ -233,6 +233,11 @@ fn test_alpha_and_transform_api() {
             JAMO_OK
         );
         assert_eq!(read_str(jamo_session_preedit(s)), "JAMO");
+        assert_eq!(
+            jamo_session_transform(s, JAMO_TRANSFORM_HALF_KATAKANA),
+            JAMO_OK
+        );
+        assert_eq!(read_str(jamo_session_preedit(s)), "ｼﾞｬﾓ");
         assert_eq!(jamo_session_transform(s, 99), JAMO_ERR);
         jamo_session_reset(s);
         assert_eq!(
