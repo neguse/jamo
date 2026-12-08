@@ -1,5 +1,6 @@
 // testfrontend で fcitx5 を起動し、キー列 → 確定文字列を検証する E2E テスト
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <fcitx-utils/eventdispatcher.h>
 #include <fcitx-utils/key.h>
@@ -71,13 +72,11 @@ Harness start(Instance *instance) {
     return h;
 }
 
-// 辞書が無いときは、切り替えたときとキーを打ったときに補助テキストで知らせ、
+// 辞書を使えないときは、切り替えたときとキーを打ったときに補助テキストで理由を知らせ、
 // キーはアプリへ通す
-void runWithoutDict(Instance *instance) {
+void runWithoutDict(Instance *instance, const std::string &message) {
     Harness h = start(instance);
     auto aux = [&h] { return h.ic()->inputPanel().auxUp().toString(); };
-    const std::string message = "Jamo: 辞書が見つかりません (" TESTING_BINARY_DIR
-                                "/test/no-such.dict)";
     FCITX_ASSERT(aux() == message) << aux();
     h.ic()->inputPanel().reset();
     FCITX_ASSERT(!h.key(Key(FcitxKey_a)));
@@ -293,6 +292,16 @@ void run(Instance *instance) {
     h.expect("今日");
     FCITX_ASSERT(!h.key(Key(FcitxKey_Tab)));
     FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().empty());
+    // 変換中の Delete / Ctrl+D は何もしない (確定せず、アプリの文字も消さない)
+    h.type("kyou");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    auto converted = h.ic()->inputPanel().clientPreedit().toString();
+    FCITX_ASSERT(h.key(Key(FcitxKey_Delete)));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == converted);
+    FCITX_ASSERT(h.key(Key("Control+d")));
+    FCITX_ASSERT(h.ic()->inputPanel().clientPreedit().toString() == converted);
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
     // 入力中の Tab は preedit に入れない
     h.type("ka");
     h.key(Key(FcitxKey_Tab));
@@ -422,11 +431,20 @@ void run(Instance *instance) {
 
 } // namespace
 
-// 引数 --no-dict を付けると、辞書が無いときの動きを確かめる
+// 引数 --no-dict を付けると辞書が無いときの、--bad-dict を付けると辞書が
+// 読めないときの動きを確かめる
 int main(int argc, char **argv0) {
-    const bool noDict = argc > 1 && std::string(argv0[1]) == "--no-dict";
-    if (noDict) {
+    const std::string mode = argc > 1 ? argv0[1] : "";
+    std::string dictError;
+    if (mode == "--no-dict") {
         setenv("JAMO_DICT", TESTING_BINARY_DIR "/test/no-such.dict", 1);
+        dictError = "Jamo: 辞書が見つかりません (" TESTING_BINARY_DIR
+                    "/test/no-such.dict)";
+    } else if (mode == "--bad-dict") {
+        std::ofstream(TESTING_BINARY_DIR "/test/bad.dict") << "not a dictionary";
+        setenv("JAMO_DICT", TESTING_BINARY_DIR "/test/bad.dict", 1);
+        dictError =
+            "Jamo: 辞書を開けません (" TESTING_BINARY_DIR "/test/bad.dict)";
     } else if (!std::filesystem::exists(TESTING_DICT)) {
         FCITX_INFO() << "Skipping: dictionary not found " << TESTING_DICT;
         return 77;
@@ -445,8 +463,9 @@ int main(int argc, char **argv0) {
     Log::setLogRule("default=5,jamo=5");
     Instance instance(FCITX_ARRAY_SIZE(argv), argv);
     instance.addonManager().registerDefaultLoader(nullptr);
-    instance.eventDispatcher().schedule([&instance, noDict]() {
-        noDict ? runWithoutDict(&instance) : run(&instance);
+    instance.eventDispatcher().schedule([&instance, &dictError]() {
+        dictError.empty() ? run(&instance)
+                          : runWithoutDict(&instance, dictError);
         instance.exit();
     });
     instance.exec();

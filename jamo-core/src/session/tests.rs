@@ -689,3 +689,35 @@ fn test_transform_half_katakana() {
     s.transform(Transform::HalfKatakana).unwrap();
     assert_eq!(s.commit(None), "ｶﾞｯｺｳｰ");
 }
+
+#[test]
+fn test_transform_alpha_after_flushed_n_matches_preedit() {
+    // 文字種変換を取り消すと末尾の n は ん に確定している。続けて打った綴りは
+    // 打ち直すと同じ preedit になる (kani では かに になる)
+    let mut s = Session::new();
+    feed_str(&mut s, "kan");
+    s.transform(Transform::Hiragana).unwrap();
+    s.revert().unwrap();
+    s.feed('i').unwrap();
+    assert_eq!(s.preedit(), "かんい");
+    s.transform(Transform::HalfAlpha).unwrap();
+    assert_eq!(s.preedit(), "kanni");
+
+    // カーソル移動で確定した ん も同じ
+    let mut s = Session::new();
+    feed_str(&mut s, "kan");
+    s.move_cursor(-1).unwrap();
+    s.set_cursor(usize::MAX).unwrap();
+    s.feed('a').unwrap();
+    assert_eq!(s.preedit(), "かんあ");
+    s.transform(Transform::HalfAlpha).unwrap();
+    assert_eq!(s.preedit(), "kanna");
+
+    // 続けて打たなければ、打った綴りのまま (can が cann にならない)
+    let mut s = Session::new();
+    feed_str(&mut s, "can");
+    s.transform(Transform::Hiragana).unwrap();
+    s.revert().unwrap();
+    s.transform(Transform::HalfAlpha).unwrap();
+    assert_eq!(s.preedit(), "can");
+}

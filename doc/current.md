@@ -48,12 +48,14 @@ fcitx5 の Shift+Space / Shift+変換 は、入力中は変換、変換中は前
 fcitx5 は文節ごとに 45 候補 (9 件 × 5 ページ) まで取り、変換中の PageDown / PageUp で一覧を出してページ単位に動く。
 変換中に合成を始めない文字 (括弧、コロン、Tab など) を打つと、確定してからその文字をアプリへ渡す (未入力のときの素通しと同じ文字がアプリに届く)。
 英字への変換 (F10 / F9) は Session が持つ打鍵列を返すので、cat、code、coffee、linux が打った綴りに戻る。打鍵列は末尾への入力と末尾の Backspace の間だけ追い、途中を編集したあとはかなからの逆変換で代える。
+変換の取消やカーソル移動で末尾の n が ん に確定したあと続きを打つと、打鍵列の n は nn になる (kan → 取消 → i の かんい は kanni に戻る。続きを打たなければ kan のまま)。
 半角カタカナへの変換 (`Transform::HalfKatakana`、C API は `JAMO_TRANSFORM_HALF_KATAKANA`) がある。fcitx5 では F8、無変換は ひらがな → 全角カタカナ → 半角カタカナ を巡回する (ほかの操作を挟むと最初から)。
 候補一覧の数字キー (とクリック) は、候補を選んで一覧を閉じ、後ろに文節があれば次の文節へ進み、最後の文節なら確定する。ページに無い番号は何もしない。
-fcitx5 の合成中は Ctrl+H / D / B / F / A / E / N / G / M / J を BackSpace / Delete / ← / → / Home / End / ↓ / Escape / Enter / Enter に読み替える。変換中の Home / End は先頭 / 末尾の文節へ動く。Ctrl+英字は fcitx5 が大文字の keysym に正規化して渡すので、判定は同じ正規化を通した Key と比べる (`isCtrl`)。
-fcitx5 で辞書が見つからないか開けないときは、切り替えたときとキーを打ったときに入力パネルの補助テキストで「Jamo: 辞書が見つかりません (探した場所)」を出し、キーはアプリへ渡す。E2E は `testjamo --no-dict` (ctest の testjamo-nodict)。
+fcitx5 の合成中は Ctrl+H / D / B / F / A / E / N / G / M / J を BackSpace / Delete / ← / → / Home / End / ↓ / Escape / Enter / Enter に読み替える。変換中の Home / End は先頭 / 末尾の文節へ動く。変換中の Delete (Ctrl+D) は何もせずに受け取る。Ctrl+英字は fcitx5 が大文字の keysym に正規化して渡すので、判定は同じ正規化を通した Key と比べる (`isCtrl`)。
+fcitx5 で辞書を使えないときは、切り替えたときとキーを打ったときに入力パネルの補助テキストで理由を出し、キーはアプリへ渡す。ファイルが無ければ「Jamo: 辞書が見つかりません (探した場所)」、あるのに読めなければ「Jamo: 辞書を開けません (辞書のパス)」。E2E は `testjamo --no-dict` と `testjamo --bad-dict` (ctest の testjamo-nodict、testjamo-baddict)。
 jamo-cli は `-h` / `--help` (全体と `<command> --help`) と `-V` / `--version` を受け付ける。使い方の文はサブコマンドごとに 1 箇所 (`COMMANDS`) で持ち、全体のヘルプ・コマンドのヘルプ・引数不足のエラーが同じ文を出す。
 jamo-cli は辞書を `--dict` → `$JAMO_DICT` → カレントからの `data/*.dict` → `$XDG_DATA_HOME/jamo/*.dict` (未設定なら `$HOME/.local/share/jamo/`) → カレントからの辞書ソースの順に探す (同じ場所では mozc を IPAdic より先)。データホームは fcitx5 アドオンと同じ場所。
+`--dict` と `$JAMO_DICT` がファイルを指していれば、拡張子によらずその辞書バイナリを開く (fcitx5 アドオンと同じ)。ファイルでなければ、拡張子を `.dict` にしたバイナリ、辞書ソースのディレクトリの順に見る。
 `jamo convert` は文字列をいくつでも受け取り、1 つずつ変換して 1 行ずつ出す。文字列を省いて標準入力がパイプやファイルなら、標準入力を 1 行ずつ変換する (空行は空行のまま)。
 
 ## Iter 13: 決まった文字列を IME で打つ

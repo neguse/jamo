@@ -271,7 +271,8 @@ fcitx5-configtool などで入力メソッド「Jamo」を追加する。IME の
 
 辞書は `$JAMO_DICT` → `~/.local/share/jamo/mozc.dict` → `~/.local/share/jamo/ipadic.dict` の順に探す。
 学習データは `~/.local/share/jamo/user.dat` に保存する。
-辞書が見つからないか開けないときは、Jamo に切り替えたときとキーを打ったときに「Jamo: 辞書が見つかりません (探した場所)」を入力パネルに出し、キーはそのままアプリへ渡す。
+辞書が見つからないときは、Jamo に切り替えたときとキーを打ったときに「Jamo: 辞書が見つかりません (探した場所)」を入力パネルに出し、キーはそのままアプリへ渡す。
+ファイルはあるのに読めないとき (壊れている、フォーマットが古い) は「Jamo: 辞書を開けません (辞書のパス)」を出す。`jamo dict build` で辞書を作り直す。
 
 ### 操作方法
 
@@ -285,7 +286,7 @@ fcitx5-configtool などで入力メソッド「Jamo」を追加する。IME の
 | ←/→ | カーソル移動 | 文節移動 |
 | Shift+←/→ | カーソル移動 | 文節伸縮 |
 | Home / End | カーソルを先頭 / 末尾へ | 先頭 / 末尾の文節へ |
-| BackSpace / Delete | カーソルの前 / 後ろを 1 文字消す | BackSpace は変換取消 |
+| BackSpace / Delete | カーソルの前 / 後ろを 1 文字消す | BackSpace は変換取消、Delete は何もしない |
 | Ctrl+↓ | — | フォーカス文節までを確定 |
 | Enter | ひらがなのまま確定 | 確定 |
 | Escape | 入力を破棄 | 変換取消 |
