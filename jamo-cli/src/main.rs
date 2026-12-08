@@ -168,16 +168,20 @@ fn open_binary(path: &Path) -> BinDict {
     })
 }
 
-/// 指定された辞書 (--dict か $JAMO_DICT) を開く。拡張子を .dict にしたバイナリがあれば
-/// それを、なければ辞書ソースのディレクトリとして読む。どちらも無ければ失敗する
+/// 指定された辞書 (--dict か $JAMO_DICT) を開く。ファイルならその辞書バイナリを、
+/// 拡張子を .dict にしたバイナリがあればそれを、なければ辞書ソースのディレクトリとして読む。
+/// どれも無ければ失敗する
 fn open_named_dict(path: &str) -> BinDict {
-    let bin_path = Path::new(path).with_extension("dict");
-    if bin_path.exists() {
+    let path = Path::new(path);
+    let bin_path = path.with_extension("dict");
+    if path.is_file() {
+        open_binary(path)
+    } else if bin_path.exists() {
         open_binary(&bin_path)
-    } else if Path::new(path).is_dir() {
-        build_source_dir(Path::new(path))
+    } else if path.is_dir() {
+        build_source_dir(path)
     } else {
-        eprintln!("Error: dictionary not found: {path}");
+        eprintln!("Error: dictionary not found: {}", path.display());
         std::process::exit(1);
     }
 }

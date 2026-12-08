@@ -322,6 +322,26 @@ fn test_cli_dict_from_jamo_dict_env() {
 }
 
 #[test]
+fn test_cli_named_dict_file_is_opened_as_is() {
+    // 拡張子が .dict でない辞書バイナリも、指したファイルをそのまま開く (fcitx5 アドオンと同じ)
+    let dir = work_dir_with_mini_dict("asis", "elsewhere/mini.bin");
+    let out = stdout_of(
+        jamo_outside_repo(&dir)
+            .env("JAMO_DICT", dir.join("elsewhere/mini.bin"))
+            .args(["convert", "きょう"]),
+    );
+    assert_eq!(out, "今日\n");
+    let out = stdout_of(
+        jamo_outside_repo(&dir)
+            .args(["convert", "--dict"])
+            .arg(dir.join("elsewhere/mini.bin"))
+            .arg("きょう"),
+    );
+    assert_eq!(out, "今日\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_cli_dict_from_xdg_data_home() {
     let dir = work_dir_with_mini_dict("xdg", "xdg/jamo/mozc.dict");
     let out = stdout_of(

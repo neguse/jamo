@@ -55,6 +55,7 @@ fcitx5 の合成中は Ctrl+H / D / B / F / A / E / N / G / M / J を BackSpace 
 fcitx5 で辞書が見つからないか開けないときは、切り替えたときとキーを打ったときに入力パネルの補助テキストで「Jamo: 辞書が見つかりません (探した場所)」を出し、キーはアプリへ渡す。E2E は `testjamo --no-dict` (ctest の testjamo-nodict)。
 jamo-cli は `-h` / `--help` (全体と `<command> --help`) と `-V` / `--version` を受け付ける。使い方の文はサブコマンドごとに 1 箇所 (`COMMANDS`) で持ち、全体のヘルプ・コマンドのヘルプ・引数不足のエラーが同じ文を出す。
 jamo-cli は辞書を `--dict` → `$JAMO_DICT` → カレントからの `data/*.dict` → `$XDG_DATA_HOME/jamo/*.dict` (未設定なら `$HOME/.local/share/jamo/`) → カレントからの辞書ソースの順に探す (同じ場所では mozc を IPAdic より先)。データホームは fcitx5 アドオンと同じ場所。
+`--dict` と `$JAMO_DICT` がファイルを指していれば、拡張子によらずその辞書バイナリを開く (fcitx5 アドオンと同じ)。ファイルでなければ、拡張子を `.dict` にしたバイナリ、辞書ソースのディレクトリの順に見る。
 `jamo convert` は文字列をいくつでも受け取り、1 つずつ変換して 1 行ずつ出す。文字列を省いて標準入力がパイプやファイルなら、標準入力を 1 行ずつ変換する (空行は空行のまま)。
 
 ## Iter 13: 決まった文字列を IME で打つ
