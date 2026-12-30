@@ -63,7 +63,8 @@ jamo-cli は辞書を `--dict` → `$JAMO_DICT` → カレントからの `data/
 
 jamo の文節候補を入力に取る文字単位の変換モデル (d=192、5 層、約 1190 万パラメータ) を学習して測った。AJIMEE-Bench 200 問で 136 (jamo 単体 101)、IME-bench v1 1000 問で 802 (同 670)。全体を 8 bit にしても 135 / 798。
 作り方は `scripts/neural/` と doc/neural.md にある。学習済みの重みは配らない (学習データのライセンスによる)。
-jamo 本体はこのモデルを使わない。推論は評価用の `scripts/neural/infer.c` だけで、実機 (DM250) での速さは測っていない。
+jamo 本体はこのモデルを使わない。推論は評価用の `scripts/neural/infer.c` と、8 bit の実行を SDOT の無い ARM 向けに速くした `infer_neon.c` だけ。
+実機 (DM250) での速さは測っていない。Cortex-A7 向けのビルドを qemu-arm で動かして数えた命令数は、1 変換の平均で `infer.c` が 180.0M、`infer_neon.c` が 53.2M (408 MHz の 0.5 秒は 204M サイクル)。
 
 ## Iter 13: 決まった文字列を IME で打つ
 

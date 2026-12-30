@@ -2,7 +2,7 @@
 
 jamo の文節候補を入力に足した、文字単位の小さな変換モデルを学習して測った結果と、その作り方。
 
-- jamo 本体はこのモデルを使わない。推論は評価用の C プログラム (`scripts/neural/infer.c`) にしか無い。
+- jamo 本体はこのモデルを使わない。推論は評価用の C プログラム (`scripts/neural/infer.c` と、8 bit の実行を ARM 向けに速くした `infer_neon.c`) にしか無い。
 - 学習済みの重みは配らない。理由は「[学習データのライセンス](#学習データのライセンス)」にある。`scripts/neural/` のスクリプトで同じものを作れる。
 
 ## 結果
@@ -22,6 +22,8 @@ jamo の文節候補を入力に足した、文字単位の小さな変換モデ
 | 候補入力 | 129 / 778 | 129 / 780 | 129 / 779 | 約 3.5 MB |
 | 候補入力 + n-gram 表 | 135 / 798 | 136 / 796 | 135 / 798 | 約 12 MB |
 
+`infer_neon.c` は同じ 8 bit の計算を、内積命令 (SDOT) の無い ARM (Cortex-A7 など) 向けに速くしたもの。重みを 4 行ずつ 32 列ごとに交互に並べ、プロンプトを層ごとにまとめて通し、丸めと exp と GELU を C ライブラリを呼ばずに計算する。丸めと exp と GELU の計算のしかたが `infer.c` と違うので、出力が数問変わる。n-gram 表ありのモデルで 134〜135 / 797〜799 (x86-64 の上の表と同じ 3 通りのビルド、Cortex-A7 向けのビルド、Apple M4)。`-DREF_MATH` を付けて丸めと exp と GELU を `infer.c` と同じ計算にすると、出力は 1200 問すべて `infer.c` の `i8` と一致する (どちらも `-O2`、x86-64 と Apple M4)。
+
 IME-bench v1 の層ごとの正解数 (f32):
 
 | 層 (問題数) | jamo 単体 | 候補入力 + n-gram 表 |
@@ -37,15 +39,25 @@ IME-bench v1 の層ごとの正解数 (f32):
 
 n-gram 表の効果は、表の有無だけを変えた 2 本の学習で比べた。150M トークンの時点で 112 / 732 (なし) と 111 / 756 (あり)、続けて 450M トークン学習した時点で 129 / 778 と 127 / 803。表があると IME-bench が 24〜25 問多く、AJIMEE は 1〜2 問少ない。
 
-### 計算量
+### 計算量と速さ
 
 1 変換あたりの積和は平均 142.5M 回 (プロンプト 34.7 トークン、生成 17.6 トークン、2 つのベンチマーク 1200 問の平均)。1 トークンあたりでは本体が約 2.2M 回、生成する 1 文字ごとの出力表が約 1.07M 回。
 
-大きさは、DM250 (Cortex-A7、408 MHz、1 スレッド) で 1 変換が 0.5 秒に収まる見積もりから決めた。実機では測っていない。ほかの Cortex-A7 機の公表ベンチマークから 8 bit の処理量を毎秒 0.31G〜0.61G 積和と見積もると、1 変換は 0.23〜0.46 秒になる。
+大きさは、DM250 (Cortex-A7、408 MHz、1 スレッド) で 1 変換を 0.5 秒に収めることを目標に決めた。実機では測っていない。代わりに、Cortex-A7 向けにビルドした 8 bit の実行を `qemu-arm` で動かし、1200 問で実行した命令を QEMU のプラグインで数えた (モデルの読み込みの分は引いた)。時間は Apple M4 の 1 スレッドで測った。
+
+| | Cortex-A7 向けビルドの命令数 (1 変換の平均) | Apple M4 での 1 変換の時間 (中央値 / 90% 点 / 最大) |
+|---|---:|---:|
+| `infer.c` の `i8` | 180.0M | 4.6 / 10.2 / 20.8 ms |
+| `infer_neon.c` (SDOT を使わない) | 53.2M | 1.9 / 4.4 / 9.6 ms |
+| `infer_neon.c` (SDOT を使う) | - | 1.5 / 3.6 / 8.0 ms |
+
+408 MHz の 0.5 秒は 204M サイクル。平均の命令数がこれに収まるのは、1 命令あたりのサイクル数が `infer_neon.c` で 3.8 以下、`infer.c` で 1.1 以下のとき。Cortex-A7 で 1 命令に実際に何サイクルかかるか (キャッシュミスの待ちを含む) は、実機で測らないと分からない。長い入力は平均の数倍かかる (M4 の 90% 点と最大)。
+
+Cortex-A7 向けのビルドは `zig cc -target arm-linux-musleabihf -mcpu=cortex_a7 -O3 -ffast-math -static` (zig 0.17.1)、M4 は `cc -O3 -ffast-math` (Apple clang 21.0.0)。M4 で SDOT を使わない行は `-DNO_SDOT` を付けた。
 
 ### 確かめていないこと
 
-- 実機での速さ。
+- 実機での速さ。上の命令数は QEMU の上で数えたもので、時間ではない。
 - 学習は条件ごとに 1 回だけで、seed を変えた繰り返しは無い。数問の差が再現するかは分からない。
 - 同じ大きさで候補を入力しないモデルとの比較。
 - 2 つのベンチマークは学習中の採点に繰り返し使った。どちらにも無い文での確認はしていない。
@@ -153,9 +165,13 @@ for mode in f32 i8; do
     work/infer work/model.bin work/bench.bin work/ids.bin $mode
     python3 $N/score.py ids work/full/vocab.json work/ids.bin $AJ $IB
 done
+cc -O3 -o work/infer_neon $N/infer_neon.c -lm
+work/infer_neon selftest
+work/infer_neon work/model.bin work/bench.bin work/ids.bin
+python3 $N/score.py ids work/full/vocab.json work/ids.bin $AJ $IB
 ```
 
-`infer` は、PyTorch の出力と一致した問題数 (`same_as_reference`)、積和の総数 (`gmac`、単位は 10 億回)、プロンプト部分と生成部分の時間を JSON で出す。
+`infer` は、PyTorch の出力と一致した問題数 (`same_as_reference`)、積和の総数 (`gmac`、単位は 10 億回)、プロンプト部分と生成部分の時間を JSON で出す。`infer_neon` は 8 bit だけを実行し、同じ形の JSON を出す。`selftest` は、整数の内積を 1 つずつ足した和と、丸めと exp と GELU を C ライブラリの値と比べる。NEON の無い CPU では同じ並べ方のまま NEON を使わない計算で動く。
 
 ## 学習データのライセンス
 
