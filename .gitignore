@@ -6,3 +6,4 @@ jamo-worker/node_modules/
 jamo-worker/dist/
 /data/mozc/
 /jamo-fcitx5/build/
+__pycache__/
