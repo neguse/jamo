@@ -22,9 +22,8 @@ impl Storage {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn map(path: &Path) -> io::Result<Self> {
         let file = std::fs::File::open(path)?;
-        // SAFETY: 読み取り専用マップ。ファイルは開いている間は書き換えない前提
-        // (書き換えられた場合も境界検査済みの読み出しなので UB にはならず、
-        // 結果が壊れるだけ)。
+        // SAFETY: 読み取り専用マップ。
+        // ファイルは開いている間は書き換えない前提 (書き換えられた場合も境界検査済みの読み出しなので UB にはならず、結果が壊れるだけ)。
         let map = unsafe { memmap2::Mmap::map(&file)? };
         Ok(Storage::Mapped(map))
     }
