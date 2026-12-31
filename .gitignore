@@ -1,6 +1,7 @@
 /target
 /data/ipadic/
 *.dict
+*.model
 jamo-core/pkg/
 jamo-worker/node_modules/
 jamo-worker/dist/

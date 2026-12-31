@@ -2,7 +2,7 @@
 
 jamo の文節候補を入力に足した、文字単位の小さな変換モデルを学習して測った結果と、その作り方。
 
-- jamo 本体はこのモデルを使わない。推論は評価用の C プログラム (`scripts/neural/infer.c` と、8 bit の実行を ARM 向けに速くした `infer_neon.c`) にしか無い。
+- jamo の変換は、まだこのモデルを使わない。推論は jamo-core の `neural` モジュール (8 bit の実行。`jamo model` コマンドで動かす) と、評価用の C プログラム (`scripts/neural/infer.c` と、8 bit の実行を ARM 向けに速くした `infer_neon.c`) にある。
 - 学習済みの重みは配らない。理由は「[学習データのライセンス](#学習データのライセンス)」にある。`scripts/neural/` のスクリプトで同じものを作れる。
 
 ## 結果
@@ -54,6 +54,21 @@ n-gram 表の効果は、表の有無だけを変えた 2 本の学習で比べ�
 408 MHz の 0.5 秒は 204M サイクル。平均の命令数がこれに収まるのは、1 命令あたりのサイクル数が `infer_neon.c` で 3.8 以下、`infer.c` で 1.1 以下のとき。Cortex-A7 で 1 命令に実際に何サイクルかかるか (キャッシュミスの待ちを含む) は、実機で測らないと分からない。長い入力は平均の数倍かかる (M4 の 90% 点と最大)。
 
 Cortex-A7 向けのビルドは `zig cc -target arm-linux-musleabihf -mcpu=cortex_a7 -O3 -ffast-math -static` (zig 0.17.1)、M4 は `cc -O3 -ffast-math` (Apple clang 21.0.0)。M4 で SDOT を使わない行は `-DNO_SDOT` を付けた。
+
+### jamo-core の推論
+
+`jamo-core/src/neural/` は、`infer_neon.c` と同じ 8 bit の計算を Rust で持つ。`jamo model build` が `export.py` の重みからモデルファイルを作り、`jamo model run` がプロンプトを通す。モデルファイルは 8 bit の重みを推論で読む並びのまま持ち (配置は `jamo-core/src/neural/format.rs`)、n-gram 表ありで 13.2 MB、なしで 3.8 MB。
+
+| | AJIMEE-Bench (200 問) | IME-bench v1 (1000 問) |
+|---|---:|---:|
+| 候補入力 | 129 | 781 |
+| 候補入力 + n-gram 表 | 135 | 797 |
+
+- 出力は CPU やコンパイラによらない。浮動小数の演算の順序をコードで決め、exp と GELU を四則演算だけで計算する (C ライブラリの exp と erf は実装ごとに最後の桁が違う)。壊れた重みで計算の途中に NaN が出たときは別で、NaN のビットの並びが CPU ごとに違うので出力も変わりうる。
+- C ランナーの既定のビルドとは、exp と GELU と f32 の内積の足し順が違うので数問ずれる。n-gram 表ありのモデルで、`infer_neon.c` (gcc `-O3`、x86-64) と 1200 問のうち 1197 問が同じ出力。
+- `infer_neon.c` を `-DJAMO_MATH` でビルドすると、この 3 つを jamo-core と同じ式で計算する。その出力は `jamo model run` と 1200 問すべて一致する (gcc と clang の `-O2 -ffp-contract=off`、x86-64。n-gram 表なしのモデルも同じ)。
+- x86-64 で 1200 問に実行した命令は 200.6G (1 変換の平均 167M)。同じ機械の `infer_neon.c` (gcc `-O3`) は 207.6G。
+- 32 bit ARM 向けの専用の内積はまだ無い。Cortex-A7 向けのビルドを `qemu-arm` で動かすと 1 変換に平均 4 億命令かかり (IME-bench の 100 問)、0.5 秒に収まらない。
 
 ### 確かめていないこと
 
@@ -172,6 +187,23 @@ python3 $N/score.py ids work/full/vocab.json work/ids.bin $AJ $IB
 ```
 
 `infer` は、PyTorch の出力と一致した問題数 (`same_as_reference`)、積和の総数 (`gmac`、単位は 10 億回)、プロンプト部分と生成部分の時間を JSON で出す。`infer_neon` は 8 bit だけを実行し、同じ形の JSON を出す。`selftest` は、整数の内積を 1 つずつ足した和と、丸めと exp と GELU を C ライブラリの値と比べる。NEON の無い CPU では同じ並べ方のまま NEON を使わない計算で動く。
+
+### 7. jamo で動かす
+
+```bash
+target/release/jamo-cli model build work/model.bin work/full -o work/neural.model
+target/release/jamo-cli model info work/neural.model
+target/release/jamo-cli model run work/neural.model work/bench.bin work/ids.bin
+python3 $N/score.py ids work/full/vocab.json work/ids.bin $AJ $IB
+```
+
+`model build` の 2 つ目の引数は、`vocab.json` と `meta.json` のあるフォルダ。`model run` は `infer_neon` と同じ形の JSON を出す (積和の数は出さない)。C ランナーと出力を突き合わせるには、次のビルドの出力と比べる。
+
+```bash
+cc -O2 -ffp-contract=off -DJAMO_MATH -o work/infer_jamo $N/infer_neon.c -lm
+work/infer_jamo work/model.bin work/bench.bin work/ids-c.bin
+cmp work/ids.bin work/ids-c.bin
+```
 
 ## 学習データのライセンス
 

@@ -201,7 +201,15 @@ fn test_cli_help() {
             stdout.starts_with("Usage: jamo <command> [args]"),
             "{stdout}"
         );
-        for command in ["convert", "candidates", "reading", "serve", "dict", "bench"] {
+        for command in [
+            "convert",
+            "candidates",
+            "reading",
+            "serve",
+            "dict",
+            "model",
+            "bench",
+        ] {
             assert!(
                 stdout.contains(&format!("\n  {command} ")),
                 "{command}: {stdout}"
@@ -230,7 +238,15 @@ fn test_cli_version() {
 #[test]
 fn test_cli_subcommand_help() {
     // --help を変換する文字列や辞書の引数として扱わない (辞書も読まない)
-    for command in ["convert", "candidates", "reading", "serve", "dict", "bench"] {
+    for command in [
+        "convert",
+        "candidates",
+        "reading",
+        "serve",
+        "dict",
+        "model",
+        "bench",
+    ] {
         for flag in ["--help", "-h"] {
             let (code, stdout, stderr) = run_jamo(&[command, flag]);
             assert_eq!(code, Some(0), "{command} {flag}: {stderr}");
@@ -474,5 +490,208 @@ fn test_cli_convert_reads_lines_from_piped_stdin() {
         String::from_utf8(output.stdout).unwrap(),
         "今日\n\n今日今日\n今日\n"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 学習スクリプトが書く形の小さな重みファイル、文字表、プロンプト 2 つを作業 dir に置く。
+/// 文字表は特殊トークン 6 つと あ から 34 字、d は 32、位置は 128
+fn work_dir_with_tiny_weights(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("jamo_cli_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("vocab")).unwrap();
+    let (vocab, d, layers, heads, ratio, max_len, ranks) =
+        (40usize, 32usize, 1usize, 4, 2usize, 128usize, 4usize);
+    let floats = vocab * d
+        + max_len * d
+        + ranks * d * d
+        + 3 * d
+        + layers * (5 * d + ratio * d + 4 * d * d + 2 * ratio * d * d)
+        + 2 * d;
+    let mut weights = Vec::new();
+    for v in [
+        0x4B4B_4333,
+        vocab,
+        d,
+        layers,
+        heads,
+        ratio,
+        max_len,
+        ranks,
+        0,
+        0,
+    ] {
+        weights.extend_from_slice(&(v as u32).to_le_bytes());
+    }
+    let mut seed = 1u32;
+    for _ in 0..floats {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        weights.extend_from_slice(&((seed >> 8) as f32 / 16_777_216.0 - 0.5).to_le_bytes());
+    }
+    std::fs::write(dir.join("weights.bin"), weights).unwrap();
+    let mut chars: Vec<String> = ["<pad>", "<eos>", "<ctx>", "<in>", "<out>", "<unk>"]
+        .map(String::from)
+        .to_vec();
+    chars.extend(
+        (0..vocab as u32 - 6).map(|i| char::from_u32('あ' as u32 + i).unwrap().to_string()),
+    );
+    std::fs::write(
+        dir.join("vocab/vocab.json"),
+        serde_json::to_string(&chars).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("vocab/meta.json"),
+        r#"{"ctx_chars": 40, "examples": 1}"#,
+    )
+    .unwrap();
+
+    // プロンプトファイル: 問題数、候補の順位数、問題ごとに (長さ、トークン、候補、文節の印、手本の長さ、手本)
+    let u16s = |v: &[u16]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let mut bench = Vec::new();
+    bench.extend_from_slice(&2u32.to_le_bytes());
+    bench.extend_from_slice(&(ranks as u32).to_le_bytes());
+    for ids in [vec![2u16, 3, 10, 11, 4], vec![2, 20, 3, 12, 13, 14, 4]] {
+        let reading = |t: usize| ids[t] > 5 && ids[..t].contains(&3);
+        bench.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+        bench.extend(u16s(&ids));
+        for t in 0..ids.len() {
+            bench.extend(u16s(&[
+                if reading(t) { 30 } else { 0 },
+                0,
+                if reading(t) { 31 } else { 0 },
+                0,
+            ]));
+        }
+        bench.extend(u16s(
+            &(0..ids.len())
+                .map(|t| reading(t) as u16)
+                .collect::<Vec<_>>(),
+        ));
+        bench.extend_from_slice(&1u32.to_le_bytes());
+        bench.extend(u16s(&[7]));
+    }
+    std::fs::write(dir.join("bench.bin"), bench).unwrap();
+    dir
+}
+
+#[test]
+fn test_cli_model_build_info_run() {
+    let dir = work_dir_with_tiny_weights("model");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (code, _, stderr) = run_jamo(&[
+        "model",
+        "build",
+        &path("weights.bin"),
+        &path("vocab"),
+        "-o",
+        &path("tiny.model"),
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+
+    let (code, stdout, stderr) = run_jamo(&["model", "info", &path("tiny.model")]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("(v1, total"), "{stdout}");
+    assert!(
+        stdout.contains("vocab 40, d 32, layers 1, heads 4"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("left context 40"), "{stdout}");
+
+    let (code, stdout, stderr) = run_jamo(&[
+        "model",
+        "run",
+        &path("tiny.model"),
+        &path("bench.bin"),
+        &path("ids.bin"),
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let stats: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(stats["items"], 2);
+    assert_eq!(stats["prompt_tokens"], 12);
+    assert!(stats["total_ms"]["median"].is_number(), "{stdout}");
+    // 出力は 問題数、問題ごとに (長さ、トークン)
+    let ids = std::fs::read(dir.join("ids.bin")).unwrap();
+    let u32_at = |at: usize| u32::from_le_bytes(ids[at..at + 4].try_into().unwrap()) as usize;
+    assert_eq!(u32_at(0), 2);
+    let first = u32_at(4);
+    let second = u32_at(8 + 2 * first);
+    assert_eq!(ids.len(), 12 + 2 * (first + second));
+    assert_eq!(stats["generated_tokens"], first + second);
+    assert!(first <= 100 && second <= 100);
+
+    // 問題を 1 つだけ、2 問目から
+    let (code, stdout, _) = run_jamo(&[
+        "model",
+        "run",
+        &path("tiny.model"),
+        &path("bench.bin"),
+        &path("one.bin"),
+        "1",
+        "1",
+    ]);
+    assert_eq!(code, Some(0));
+    let stats: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        (&stats["items"], &stats["prompt_tokens"]),
+        (&serde_json::json!(1), &serde_json::json!(7))
+    );
+    assert_eq!(
+        std::fs::read(dir.join("one.bin")).unwrap()[4..],
+        ids[8 + 2 * first..]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_cli_model_reports_bad_input() {
+    let dir = work_dir_with_tiny_weights("model_bad");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    // 引数が足りなければ使い方
+    for args in [
+        &["model"][..],
+        &["model", "build", "x"],
+        &["model", "info"],
+        &["model", "run", "x", "y"],
+        &["model", "nosuch"],
+    ] {
+        let (code, _, stderr) = run_jamo(args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert!(
+            stderr.contains("Usage: jamo model build"),
+            "{args:?}: {stderr}"
+        );
+    }
+    // 重みファイルでないもの、文字表の数が合わないもの
+    let (code, _, stderr) = run_jamo(&[
+        "model",
+        "build",
+        &path("bench.bin"),
+        &path("vocab"),
+        "-o",
+        &path("x.model"),
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.contains("export.py") && !stderr.contains("panicked"),
+        "{stderr}"
+    );
+    std::fs::write(dir.join("vocab/vocab.json"), r#"["<pad>"]"#).unwrap();
+    let (code, _, stderr) = run_jamo(&[
+        "model",
+        "build",
+        &path("weights.bin"),
+        &path("vocab"),
+        "-o",
+        &path("x.model"),
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.contains("vocabulary has 1 entries") && !dir.join("x.model").exists(),
+        "{stderr}"
+    );
+    // モデルでないファイル、途中で切れたプロンプトファイル
+    let (code, _, stderr) = run_jamo(&["model", "info", &path("bench.bin")]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("not a jamo model file"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }

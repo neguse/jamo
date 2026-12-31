@@ -967,3 +967,23 @@
     - IPAdic にも全て 0 の表を持たせ、「表が無い」という状態を無くした。読み込み側の分岐が消え、辞書は約 5 KB 増えるだけ
     - C API の `jamo_engine_open` は今までどおり理由を返さない。fcitx5 は「辞書を開けません」を出し、対処は辞書の作り直しで同じ
 - 残課題: 既存の辞書バイナリは全て作り直しが要る
+
+### jamo-core の 8 bit 推論とモデルファイル (T222) ✓ (2026-12-31)
+- やったこと:
+    - 候補を入力に取る小型変換モデルの推論を jamo-core の `neural` モジュールに Rust で書いた。重みは行ごとの倍率つきの 8 bit、行列に入れるベクトルもそのつど 8 bit にし、4 行ずつ 32 列ごとに並べた重みとの整数の内積で計算する。プロンプトは層ごとにまとめて通し、生成は 1 文字ずつ進める
+    - モデルファイル (`JAMN` v1) を決めた。文字表と 8 bit の重みを推論で読む並びのまま持ち、mmap で開く。`jamo model build` が学習スクリプトの重みと文字表から作る
+    - `jamo model info` (形と大きさ)、`jamo model run` (学習スクリプトのプロンプトファイルを通し、C ランナーと同じ形の出力と時間を出す) を足した
+    - C ランナー `infer_neon.c` に `-DJAMO_MATH` を足した。exp と GELU と f32 の内積を jamo-core と同じ式で計算し、出力を突き合わせられる
+    - 辞書の mmap を `storage.rs` に移し、モデルファイルと同じものを使う
+    - `*.model` を git の管理から外した (重みは配らない)
+- 変更したファイル: jamo-core/src/neural/ (mod.rs, format.rs, build.rs, kernel.rs, tests.rs), jamo-core/src/storage.rs, jamo-core/src/bindict/mod.rs, jamo-core/src/lib.rs, jamo-cli/src/model.rs, jamo-cli/src/main.rs, jamo-cli/tests/cli_test.rs, scripts/neural/infer_neon.c, .gitignore, doc/neural.md, doc/tasks.md, doc/current.md, doc/done.md
+- よかったこと:
+    - 浮動小数の演算の順序をコードで決め、exp と GELU を四則演算だけで書くと、x86-64 と Cortex-A7 向けのビルドで出力が 1 ビットも違わなかった。C ランナーも同じ式にすると 1200 問すべて一致し、数問のずれが移植の誤りでないことを切り分けられた
+    - 「プロンプトをまとめて通す」と「1 位置ずつ通す」が全ビット一致することをテストにすると、重みの無い CI でもまとめ処理の誤りを検出できる
+    - 行列に入れるベクトルを 16 bit で持つと、x86-64 では手書きの SIMD なしで C ランナーと同じ命令数になった (8 bit のまま渡す形は 6 倍遅かった)
+- 判断:
+    - C ランナーを呼ぶのではなく Rust で書き直した。jamo-core は C コンパイラなしでビルドでき、クロスビルドの手順が変わらない
+    - 出力を C ランナーの既定のビルドと同じにはしなかった。C ライブラリの exp と erf は実装ごとに最後の桁が違い、同じ値を全ての環境で出せない
+    - GELU の表はモデルファイルに入れず、開くときに計算する。ファイルは重みと文字表だけを持つ
+    - 壊れたモデルファイルは開くときに形と大きさで断る。重みの値が壊れていても、答えが壊れるだけで panic しない
+- 残課題: 32 bit ARM では内積がベクトル命令にならず、Cortex-A7 向けのビルドは 1 変換に約 4 億命令かかる (T223)。変換への組み込み (T224)
