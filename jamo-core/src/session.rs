@@ -575,7 +575,7 @@ impl Session {
         Ok(())
     }
 
-    /// 確定。確定文字列を返してセッションを初期状態に戻す。
+    /// 確定。確定文字列を返して、入力と変換の状態を初期状態に戻す。
     /// Input 中はかな (+未確定ローマ字の flush 分) を確定する。
     /// `learning` を渡すと、変換中の文節のうち利用者が選んだもの (読み→確定表層) が記録される。
     pub fn commit(&mut self, learning: Option<&mut LearningStore>) -> String {
@@ -595,9 +595,7 @@ impl Session {
             self.flush_pending();
             self.kana.clone()
         };
-        let left = std::mem::take(&mut self.left);
         self.reset();
-        self.left = left;
         self.extend_left(&text);
         text
     }
@@ -650,8 +648,9 @@ impl Session {
     }
 
     /// 左文脈を置き換える。
-    /// カーソルの前の文字列を知っているホストが、カーソルを動かしたときなどに呼ぶ。
-    /// 呼ばなければ、確定した文字列がつながっていく (`reset` で空に戻る)
+    /// 呼ばなければ、確定した文字列がつながっていく (`reset` でも残る)。
+    /// カーソルの前の文字列を知っているホストは、それを渡す。
+    /// 知らないホストは、カーソルの前が変わったとき (カーソルの移動、ほかの手段での編集、入力先の切り替え) に空文字列を渡す
     pub fn set_left_context(&mut self, text: &str) {
         self.left.clear();
         self.extend_left(text);
@@ -665,9 +664,9 @@ impl Session {
         }
     }
 
-    /// 全状態を破棄して初期状態に戻す
+    /// 入力と変換の状態を破棄して初期状態に戻す。
+    /// 左文脈は残る (入力を捨てても、カーソルの前の文字列は変わらない)
     pub fn reset(&mut self) {
-        self.left.clear();
         self.romaji.reset();
         self.kana.clear();
         self.cursor = 0;

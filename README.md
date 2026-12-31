@@ -246,7 +246,7 @@ fcitx5 の入力メソッドアドオン。Wayland (text-input-v3)・XIM・Qt/GT
 ```bash
 cmake -S jamo-fcitx5 -B jamo-fcitx5/build -DCMAKE_BUILD_TYPE=Release
 cmake --build jamo-fcitx5/build
-ctest --test-dir jamo-fcitx5/build   # data/mozc.dict がなければ skip
+ctest --test-dir jamo-fcitx5/build   # data/mozc.dict がなければ skip。data/mozc.model があれば変換モデルつきの確認も走る
 ```
 
 ### インストール (`~/.local`)
@@ -274,6 +274,9 @@ fcitx5-configtool などで入力メソッド「Jamo」を追加する。IME の
 
 辞書は `$JAMO_DICT` → `~/.local/share/jamo/mozc.dict` → `~/.local/share/jamo/ipadic.dict` の順に探す。
 学習データは `~/.local/share/jamo/user.dat` に保存する。
+変換モデル ([doc/neural.md](doc/neural.md)。配っていないので自分で作る) は、辞書と同じ場所に、辞書と同じ名前で拡張子を `.model` にして置く (`~/.local/share/jamo/mozc.model`)。あれば、変換の第 1 候補がモデルの出力になる。
+モデルには、カーソルの前の文字列を左文脈として渡す。アプリが教えてくれるときはその文字列を、教えてくれないアプリでは確定してきた文字列を使う (カーソルを動かす、文字を消すなど、キーがアプリへ渡ったら捨てる)。
+モデルのファイルがあるのに読めないときは、Jamo に切り替えたときに「Jamo: 変換モデルを開けません (モデルのパス)」を出し、モデルなしで変換する。
 辞書が見つからないときは、Jamo に切り替えたときとキーを打ったときに「Jamo: 辞書が見つかりません (探した場所)」を入力パネルに出し、キーはそのままアプリへ渡す。
 ファイルはあるのに読めないとき (壊れている、フォーマットが古い) は「Jamo: 辞書を開けません (辞書のパス)」を出す。`jamo dict build` で辞書を作り直す。
 

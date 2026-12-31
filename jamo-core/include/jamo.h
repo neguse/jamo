@@ -148,7 +148,8 @@ struct jamo_session_t *jamo_session_new(const struct jamo_engine_t *engine);
 void jamo_session_free(struct jamo_session_t *session);
 
 /**
- * 全状態を破棄して初期状態に戻す
+ * 入力と変換の状態を破棄して初期状態に戻す。
+ * 変換モデルに渡す左文脈は残る (`jamo_session_set_left_context`)。
  *
  * # Safety
  * `session` は有効なセッションポインタであること。
@@ -158,8 +159,9 @@ void jamo_session_reset(struct jamo_session_t *session);
 /**
  * 変換モデルに渡す左文脈 (カーソルの前の文字列) を置き換える。
  *
- * 呼ばなければ、このセッションで確定した文字列がつながっていく (`jamo_session_reset` で空に戻る)。
- * カーソルの前の文字列を知っているホストが、カーソルを動かしたときなどに呼ぶ。
+ * 呼ばなければ、このセッションで確定した文字列がつながっていく (`jamo_session_reset` でも残る)。
+ * カーソルの前の文字列を知っているホストは、それを渡す。
+ * 知らないホストは、カーソルの前が変わったとき (カーソルの移動、ほかの手段での編集、入力先の切り替え) に空文字列を渡す。
  *
  * # Safety
  * `session` は有効なセッションポインタ、`text` は有効なヌル終端 UTF-8 文字列を指すこと。
