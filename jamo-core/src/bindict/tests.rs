@@ -11,6 +11,11 @@ fn e(surface: &str, left: u16, right: u16, cost: i16, pos: u8) -> Entry {
     }
 }
 
+/// 境界ペナルティがすべて 0 の表
+fn no_penalties(num_pos: usize) -> Vec<(u16, u16)> {
+    vec![(0, 0); num_pos]
+}
+
 /// HashMapDict::test_dict 相当 + 恒等表層とエスケープ文字を含む辞書
 fn sample_keys() -> Vec<(String, Vec<Entry>)> {
     vec![
@@ -59,7 +64,7 @@ fn sample_dict() -> BinDict {
         keys: &keys,
         matrix: &matrix,
         num_pos,
-        boundary: &[],
+        boundary: &no_penalties(num_pos),
     })
     .unwrap();
     let dict = BinDict::from_vec(bytes).unwrap();
@@ -196,7 +201,7 @@ fn test_empty_dict() {
         keys: &keys,
         matrix: &[0],
         num_pos: 1,
-        boundary: &[],
+        boundary: &no_penalties(1),
     })
     .unwrap();
     let dict = BinDict::from_vec(bytes).unwrap();
@@ -214,7 +219,7 @@ fn test_build_rejects_empty_surface() {
             keys: &keys,
             matrix: &[0],
             num_pos: 1,
-            boundary: &[],
+            boundary: &no_penalties(1),
         })
         .is_err()
     );
@@ -228,7 +233,7 @@ fn test_build_rejects_bad_matrix() {
             keys: &keys,
             matrix: &[0; 3],
             num_pos: 2,
-            boundary: &[],
+            boundary: &no_penalties(2),
         })
         .is_err()
     );
@@ -237,7 +242,7 @@ fn test_build_rejects_bad_matrix() {
             keys: &keys,
             matrix: &[],
             num_pos: 0,
-            boundary: &[],
+            boundary: &no_penalties(0),
         })
         .is_err()
     );
@@ -251,7 +256,7 @@ fn test_open_rejects_corruption() {
         keys: &keys,
         matrix: &matrix,
         num_pos,
-        boundary: &[],
+        boundary: &no_penalties(num_pos),
     })
     .unwrap();
 
@@ -266,6 +271,15 @@ fn test_open_rejects_corruption() {
     assert!(BinDict::from_vec(bad).is_err());
     let mut bad = bytes.clone();
     bad[4] = 2;
+    assert!(BinDict::from_vec(bad).is_err());
+    // 1 つ前の版の辞書は開かず、作り直し方を伝える
+    let mut bad = bytes.clone();
+    bad[4..8].copy_from_slice(&(VERSION - 1).to_le_bytes());
+    let err = BinDict::from_vec(bad).unwrap_err();
+    assert!(err.to_string().contains("jamo dict build"), "{err}");
+    // 境界ペナルティの表が無い (長さ 0)
+    let mut bad = bytes.clone();
+    bad[20 + SEC_BOUNDARY * 8..24 + SEC_BOUNDARY * 8].copy_from_slice(&0u32.to_le_bytes());
     assert!(BinDict::from_vec(bad).is_err());
     // セクションの重なり (labels を louds と同じ位置に)
     let mut bad = bytes.clone();
@@ -291,7 +305,7 @@ fn test_verify_detects_bad_references() {
         keys: &keys,
         matrix: &matrix,
         num_pos,
-        boundary: &[],
+        boundary: &no_penalties(num_pos),
     })
     .unwrap();
     let dict = BinDict::from_vec(bytes.clone()).unwrap();
@@ -323,7 +337,7 @@ fn test_file_roundtrip_via_mmap() {
         keys: &keys,
         matrix: &matrix,
         num_pos,
-        boundary: &[],
+        boundary: &no_penalties(num_pos),
     })
     .unwrap();
     let path = std::env::temp_dir().join("jamo_bindict_mmap_test.dict");
@@ -371,12 +385,12 @@ fn test_boundary_penalty_changes_single_word_result() {
     let result = crate::convert_with_conn("いく", &dict, &dict);
     assert_eq!(result.segments[0].surface, "行く");
 
-    // 表なし (空) なら 0 で、コスト順どおり「いく」
+    // ペナルティがすべて 0 なら、コスト順どおり「いく」
     let bytes = build(BuildInput {
         keys: &keys,
         matrix: &matrix,
         num_pos,
-        boundary: &[],
+        boundary: &no_penalties(num_pos),
     })
     .unwrap();
     let dict = BinDict::from_vec(bytes).unwrap();
@@ -384,14 +398,16 @@ fn test_boundary_penalty_changes_single_word_result() {
     let result = crate::convert_with_conn("いく", &dict, &dict);
     assert_eq!(result.segments[0].surface, "いく");
 
-    // サイズ不一致はビルドエラー、壊れたセクション長はオープンエラー
-    assert!(
-        build(BuildInput {
-            keys: &keys,
-            matrix: &matrix,
-            num_pos,
-            boundary: &boundary[..2],
-        })
-        .is_err()
-    );
+    // 表の長さが品詞数と違えばビルドエラー (表なしも含む)
+    for table in [&boundary[..2], &[]] {
+        assert!(
+            build(BuildInput {
+                keys: &keys,
+                matrix: &matrix,
+                num_pos,
+                boundary: table,
+            })
+            .is_err()
+        );
+    }
 }

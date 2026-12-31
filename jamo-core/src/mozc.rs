@@ -4,11 +4,11 @@
 //! コストだけ・順位だけの部分移植は品詞IDと接続行列の整合が崩れて
 //! 精度が大きく悪化することを実測済み (doc/tasks.md Iter 8 参照)。
 //!
-//! 必要ファイル (mozc リポジトリの src/data/dictionary_oss/):
+//! 必要ファイル (mozc リポジトリの src/data/dictionary_oss/ と src/data/rules/。scripts/fetch-mozc.sh が取得):
 //! - `dictionary*.txt` : 読み\t左文脈ID\t右文脈ID\tコスト\t表層形
 //! - `id.def`          : ID と品詞素性 (IPAdic 互換のカンマ区切り)
 //! - `connection_single_column.txt` : 1行目が品詞数、以降 [right][left] 順の接続コスト
-//! - `boundary.def` (任意)       : 文節境界ペナルティ規則 (src/data/rules/。scripts/fetch-mozc.sh が取得)
+//! - `boundary.def`    : 文節境界ペナルティ規則。無いと文頭の付属語が勝つ (とみ → と|見) ので必須
 
 use std::fs;
 use std::path::Path;
@@ -22,15 +22,15 @@ pub fn load_mozc(dir: &Path) -> Result<IpaDict, String> {
     let id_def = read(dir, "id.def")?;
     let pos_type = parse_id_def(&id_def)?;
     let (num_pos, matrix) = parse_connection(&read(dir, "connection_single_column.txt")?)?;
-    // boundary.def (本家 src/data/rules) があれば文節境界ペナルティを付ける
-    let boundary = if dir.join("boundary.def").exists() {
-        let mut table =
-            BoundaryRules::parse(&read(dir, "boundary.def")?)?.table_from_id_def(&id_def);
-        table.resize(num_pos, (0, 0));
-        table
-    } else {
-        Vec::new()
-    };
+    if !dir.join("boundary.def").exists() {
+        return Err(format!(
+            "no boundary.def in {}; fetch it with scripts/fetch-mozc.sh",
+            dir.display()
+        ));
+    }
+    let mut boundary =
+        BoundaryRules::parse(&read(dir, "boundary.def")?)?.table_from_id_def(&id_def);
+    boundary.resize(num_pos, (0, 0));
 
     let mut entries = Vec::new();
     let mut dict_files: Vec<_> = fs::read_dir(dir)
@@ -166,6 +166,7 @@ mod tests {
             "きょう\t1\t1\t3000\t今日\nきょう\t1\t1\t4000\t京\nは\t2\t2\t500\tは\n",
         )
         .unwrap();
+        fs::write(dir.join("boundary.def"), "PREFIX 助詞 4000\n").unwrap();
     }
 
     #[test]
@@ -190,6 +191,22 @@ mod tests {
         assert!(ha, "き 単独のエントリはない");
         let result = crate::convert("は", &dict);
         assert_eq!(result.segments[0].pos_type, POS_FUNCTION);
+        // boundary.def の規則が品詞 ID ごとの表になる
+        assert_eq!(dict.prefix_penalty(2), 4000);
+        assert_eq!(dict.prefix_penalty(1), 0);
+    }
+
+    /// boundary.def の無い辞書ソースからは辞書を作らない (文頭の付属語が勝つ辞書になるため)
+    #[test]
+    fn test_load_mozc_without_boundary_def_fails() {
+        let dir = std::env::temp_dir().join(format!("jamo-mozc-test-nobd-{}", std::process::id()));
+        write_fixture(&dir);
+        fs::remove_file(dir.join("boundary.def")).unwrap();
+        let err = load_mozc(&dir).err();
+        fs::remove_dir_all(&dir).ok();
+        let err = err.expect("boundary.def が無ければ失敗するはず");
+        assert!(err.contains("boundary.def"), "{err}");
+        assert!(err.contains("fetch-mozc.sh"), "{err}");
     }
 
     #[test]

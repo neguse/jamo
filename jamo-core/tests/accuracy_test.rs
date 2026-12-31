@@ -68,16 +68,15 @@ fn load_ipadic() -> Option<BinDict> {
     for p in ["../data/ipadic.dict", "data/ipadic.dict"] {
         let path = Path::new(p);
         if path.exists() {
-            return BinDict::open(path).ok();
+            return Some(BinDict::open(path).unwrap_or_else(|e| panic!("{p}: {e}")));
         }
     }
     for p in ["../data/ipadic", "data/ipadic"] {
         let path = Path::new(p);
         if path.exists() {
-            return jamo_core::ipadic::IpaDict::load(path)
-                .ok()?
-                .into_bindict()
-                .ok();
+            let dict =
+                jamo_core::ipadic::IpaDict::load(path).unwrap_or_else(|e| panic!("{p}: {e}"));
+            return Some(dict.into_bindict().unwrap_or_else(|e| panic!("{p}: {e}")));
         }
     }
     None
@@ -87,13 +86,14 @@ fn load_mozc_dict() -> Option<BinDict> {
     for p in ["../data/mozc.dict", "data/mozc.dict"] {
         let path = Path::new(p);
         if path.exists() {
-            return BinDict::open(path).ok();
+            return Some(BinDict::open(path).unwrap_or_else(|e| panic!("{p}: {e}")));
         }
     }
     for p in ["../data/mozc", "data/mozc"] {
         let path = Path::new(p);
         if path.join("id.def").exists() {
-            return jamo_core::mozc::load_mozc(path).ok()?.into_bindict().ok();
+            let dict = jamo_core::mozc::load_mozc(path).unwrap_or_else(|e| panic!("{p}: {e}"));
+            return Some(dict.into_bindict().unwrap_or_else(|e| panic!("{p}: {e}")));
         }
     }
     None
@@ -146,6 +146,20 @@ fn test_accuracy_mozc() {
         top5_rate >= 90.0,
         "mozc Top-5 {top5_rate:.1}% が最低90%を下回っている (回帰)"
     );
+}
+
+/// 文頭の助詞に文節境界ペナルティが付き、1 語の名詞が「助詞 + 語」の割れ方 (と|見) に勝つ
+/// (辞書がなければ skip)
+#[test]
+fn test_mozc_noun_is_not_split_after_leading_particle() {
+    let Some(dict) = load_mozc_dict() else {
+        eprintln!("Skipping: data/mozc not found");
+        return;
+    };
+    let result = jamo_core::convert_nbest("とみ", &dict, &dict, 5);
+    let actual: String = result.segments.iter().map(|s| s.surface.as_str()).collect();
+    assert_eq!(result.clauses.len(), 1, "とみ が {actual} に割れた");
+    assert_eq!(actual, "富");
 }
 
 #[test]

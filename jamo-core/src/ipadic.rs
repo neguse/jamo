@@ -18,7 +18,7 @@ pub(crate) struct RawEntry {
 }
 
 /// 辞書ソース (IPAdic CSV / mozc TSV) をパースした、ビルド専用の中間辞書。
-/// 変換には使えない。`build()` で v3 バイナリにして `BinDict` で開く
+/// 変換には使えない。`build()` で辞書バイナリにして `BinDict` で開く
 pub struct IpaDict {
     /// ひらがな読み → エントリ一覧 (読みのバイト順)
     keys: Vec<(String, Vec<Entry>)>,
@@ -28,7 +28,7 @@ pub struct IpaDict {
     num_pos: usize,
     /// 語彙数
     vocab_size: usize,
-    /// 品詞 ID ごとの文節境界ペナルティ (mozc boundary.def)。空なら全て 0
+    /// 品詞 ID ごとの文節境界ペナルティ (mozc boundary.def)。長さは `num_pos`、IPAdic は全て 0
     boundary: Vec<(u16, u16)>,
 }
 
@@ -43,7 +43,7 @@ impl IpaDict {
             fs::read_to_string(&matrix_path).map_err(|e| format!("read matrix.def: {e}"))?;
         let (num_pos, matrix) = parse_matrix(&matrix_content)?;
 
-        build_from_entries(raw_entries, matrix, num_pos, Vec::new())
+        build_from_entries(raw_entries, matrix, num_pos, vec![(0, 0); num_pos])
     }
 
     /// ベース辞書 + 追加CSVをマージしてロード (NEologd等の統合用)
@@ -72,7 +72,7 @@ impl IpaDict {
             fs::read_to_string(&matrix_path).map_err(|e| format!("read matrix.def: {e}"))?;
         let (num_pos, matrix) = parse_matrix(&matrix_content)?;
 
-        build_from_entries(raw_entries, matrix, num_pos, Vec::new())
+        build_from_entries(raw_entries, matrix, num_pos, vec![(0, 0); num_pos])
     }
 
     /// 接続コスト (right_id of prev, left_id of next)
@@ -96,7 +96,7 @@ impl IpaDict {
         self.num_pos
     }
 
-    /// v3 バイナリを構築する
+    /// 辞書バイナリを構築する
     pub fn build(&self) -> io::Result<Vec<u8>> {
         bindict::build(bindict::BuildInput {
             keys: &self.keys,
@@ -106,7 +106,7 @@ impl IpaDict {
         })
     }
 
-    /// v3 バイナリを構築して変換用辞書として開く
+    /// 辞書バイナリを構築して変換用辞書として開く
     pub fn into_bindict(self) -> io::Result<BinDict> {
         BinDict::from_vec(self.build()?)
     }

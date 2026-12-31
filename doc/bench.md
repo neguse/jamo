@@ -66,7 +66,7 @@ sudo python3 scripts/bench-engines.py --user bench --drop-caches --repeat 20
 boundary データ (src/data/rules/boundary.def) で、変換キーの先頭に来る語に品詞ごとの
 PREFIX ペナルティ、末尾に来る語に SUFFIX ペナルティを足している (動詞,非自立 の
 PREFIX は 4000、接頭詞 の SUFFIX は 4000)。同じ規則を `jamo-core/src/boundary.rs`
-で読み、辞書ビルド時に品詞 ID ごとの表 (v3 の boundary セクション) にして、ラティス
+で読み、辞書ビルド時に品詞 ID ごとの表 (辞書の boundary セクション) にして、ラティス
 構築時に先頭/末尾ノードの単語コストへ足す。これで 4 件が直り 54/56 で本家と同点。
 
 ## 注意
