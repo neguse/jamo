@@ -144,16 +144,20 @@ fn parse_dict_arg(args: &[String]) -> (Option<String>, Vec<String>) {
 
 /// 辞書ソースディレクトリをロードする (id.def があれば mozc、なければ IPAdic CSV)
 fn load_source_dir(dir: &Path) -> IpaDict {
-    if dir.join("id.def").exists() {
+    let loaded = if dir.join("id.def").exists() {
         eprintln!("Loading mozc dictionary from {}...", dir.display());
-        jamo_core::mozc::load_mozc(dir).expect("failed to load mozc dictionary")
+        jamo_core::mozc::load_mozc(dir)
     } else {
         eprintln!("Loading IPAdic from {}...", dir.display());
-        IpaDict::load(dir).expect("failed to load IPAdic")
-    }
+        IpaDict::load(dir)
+    };
+    loaded.unwrap_or_else(|e| {
+        eprintln!("Error: {}: {e}", dir.display());
+        std::process::exit(1);
+    })
 }
 
-/// ソースディレクトリを読んで v3 バイナリに構築し、変換用辞書として開く
+/// ソースディレクトリを読んで辞書バイナリに構築し、変換用辞書として開く
 fn build_source_dir(dir: &Path) -> BinDict {
     load_source_dir(dir)
         .into_bindict()
@@ -435,7 +439,11 @@ fn cmd_dict_info(args: &[String]) {
     }
 
     let total = dict.len() as f64;
-    println!("{path} (v3, total {:.1} MB)", total / 1e6);
+    println!(
+        "{path} (v{}, total {:.1} MB)",
+        dict.format_version(),
+        total / 1e6
+    );
     for s in dict.sections() {
         println!(
             "{:<16} {:8.2} MB  {:5.1}%",

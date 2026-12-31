@@ -6,7 +6,7 @@ fn load_dict() -> Option<BinDict> {
     let paths = ["data/ipadic.dict", "../data/ipadic.dict"];
     for p in &paths {
         if Path::new(p).exists() {
-            return BinDict::open(Path::new(p)).ok();
+            return Some(BinDict::open(Path::new(p)).unwrap_or_else(|e| panic!("{p}: {e}")));
         }
     }
     None

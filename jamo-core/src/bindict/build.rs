@@ -1,4 +1,4 @@
-//! v3 辞書バイナリのビルダー
+//! 辞書バイナリのビルダー
 //!
 //! 入力は (ひらがな読み, エントリ一覧) のリストと接続行列。出力は
 //! `BinDict` がそのまま借用参照できるバイト列。
@@ -23,7 +23,7 @@ pub struct BuildInput<'a> {
     /// 接続コスト行列 [right_id * num_pos + left_id]
     pub matrix: &'a [i16],
     pub num_pos: usize,
-    /// 品詞 ID ごとの (PREFIX, SUFFIX) 境界ペナルティ。空なら全て 0
+    /// 品詞 ID ごとの (PREFIX, SUFFIX) 境界ペナルティ。長さは `num_pos` (ペナルティの無い辞書は全て 0)
     pub boundary: &'a [(u16, u16)],
 }
 
@@ -236,7 +236,7 @@ fn build_surface_pool(surfaces: &[&str]) -> io::Result<(SurfaceCoder, Vec<u8>, B
     Ok((surface_coder, pool, surface_bounds))
 }
 
-/// v3 辞書バイナリを構築する
+/// 辞書バイナリを構築する
 pub fn build(input: BuildInput<'_>) -> io::Result<Vec<u8>> {
     let keys = input.keys;
     let reading_coder = ReadingCoder::new(frequency_table(
@@ -288,18 +288,16 @@ pub fn build(input: BuildInput<'_>) -> io::Result<Vec<u8>> {
     tmp.extend_from_slice(&(keys.len() as u32).to_le_bytes());
     w.section(&tmp);
     tmp.clear();
-    if !input.boundary.is_empty() {
-        if input.boundary.len() != input.num_pos {
-            return Err(invalid(format!(
-                "boundary table size {} != num_pos {}",
-                input.boundary.len(),
-                input.num_pos
-            )));
-        }
-        for &(p, s) in input.boundary {
-            tmp.extend_from_slice(&p.to_le_bytes());
-            tmp.extend_from_slice(&s.to_le_bytes());
-        }
+    if input.boundary.len() != input.num_pos {
+        return Err(invalid(format!(
+            "boundary table size {} != num_pos {}",
+            input.boundary.len(),
+            input.num_pos
+        )));
+    }
+    for &(p, s) in input.boundary {
+        tmp.extend_from_slice(&p.to_le_bytes());
+        tmp.extend_from_slice(&s.to_le_bytes());
     }
     w.section(&tmp);
     w.finish()

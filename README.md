@@ -104,6 +104,9 @@ cargo run -p jamo-cli --release -- dict build --dict data/mozc -o data/mozc.dict
 
 `fetch-mozc.sh` は既定で mozc の master を取る。`MOZC_REF=<commit>` で取る版を固定できる (配る辞書を作るときは固定する)。
 
+`data/mozc` に `boundary.def` (文節境界ペナルティの規則) が無いと辞書は作れない。そのときは `fetch-mozc.sh` を実行し直す。
+jamo を更新して辞書を開けなくなったとき (辞書フォーマットが古い) も、同じ手順で作り直す。
+
 辞書ディレクトリに `id.def` があれば mozc 形式、なければ IPAdic CSV として自動判別する。
 mozc 辞書データのライセンスは IPAdic license + BSD-3-Clause (mozc) + Okinawa dictionary
 license (詳細は取得される `data/mozc/README.txt` と `data/mozc/LICENSE`)。辞書バイナリを配布する場合は

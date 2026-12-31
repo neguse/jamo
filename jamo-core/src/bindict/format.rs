@@ -1,4 +1,4 @@
-//! v3 辞書ファイルのセクション配置
+//! 辞書ファイルのセクション配置
 //!
 //! ファイル先頭に固定長ヘッダと TOC (各セクションの offset/len) を置き、
 //! 以降はセクション本体。全セクションは 8 バイト境界に揃える。
@@ -13,7 +13,7 @@ use std::ops::Range;
 use crate::bitvec::{BitRef, BitView};
 
 pub const MAGIC: &[u8; 4] = b"JAMO";
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const SECTION_COUNT: usize = 15;
 pub const HEADER_LEN: usize = 16 + SECTION_COUNT * 8;
 
@@ -184,7 +184,7 @@ impl Layout {
 
         let (vocab_size, reading_count) = Self::parse_stats(data, sections[SEC_STATS].clone())?;
         let boundary_len = sections[SEC_BOUNDARY].len();
-        if boundary_len != 0 && boundary_len != matrix.num_pos * BOUNDARY_LEN {
+        if boundary_len != matrix.num_pos * BOUNDARY_LEN {
             return Err(invalid("boundary section size mismatch"));
         }
 
@@ -216,7 +216,9 @@ impl Layout {
         }
         let version = read_u32(data, 4);
         if version != VERSION {
-            return Err(invalid(format!("unsupported version: {version}")));
+            return Err(invalid(format!(
+                "dictionary format version {version} is not supported (this build reads version {VERSION}); rebuild the dictionary with `jamo dict build`"
+            )));
         }
         if read_u32(data, 8) as usize != SECTION_COUNT {
             return Err(invalid("section count mismatch"));

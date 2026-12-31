@@ -8,13 +8,14 @@ fn load_mozc_dict() -> Option<BinDict> {
     for p in ["../data/mozc.dict", "data/mozc.dict"] {
         let path = Path::new(p);
         if path.exists() {
-            return BinDict::open(path).ok();
+            return Some(BinDict::open(path).unwrap_or_else(|e| panic!("{p}: {e}")));
         }
     }
     for p in ["../data/mozc", "data/mozc"] {
         let path = Path::new(p);
         if path.exists() {
-            return jamo_core::mozc::load_mozc(path).ok()?.into_bindict().ok();
+            let dict = jamo_core::mozc::load_mozc(path).unwrap_or_else(|e| panic!("{p}: {e}"));
+            return Some(dict.into_bindict().unwrap_or_else(|e| panic!("{p}: {e}")));
         }
     }
     None

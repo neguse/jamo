@@ -950,3 +950,20 @@
     - `infer.c` は書き換えず、別のファイルにした。`infer.c` は f32 と 8 bit を同じ素直な計算で比べるためのもので、PyTorch の出力との一致を確かめる基準になっている
     - 前の見積もり (毎秒 0.31G〜0.61G 積和) は doc から消した。調整済みのライブラリの速さを `infer.c` に当てはめたもので、`infer.c` の命令数 (0.5 秒に収まるのは 1 命令 1.1 サイクル以下のとき) と合わない
 - 残課題: 実機 (DM250) での時間は測っていない。命令数は時間ではなく、Cortex-A7 で 1 命令に何サイクルかかるかは分からない。内積を呼ぶ前後の処理 (命令数の約 1 割) と、生成する 1 文字ごとに全部の文字を採点する出力表 (積和の 1 割強) には手を付けていない
+
+### 文節境界ペナルティの無い辞書を作らない・開かない (T217) ✓ (2026-12-31)
+- やったこと:
+    - `boundary.def` を取るようになる前に取得した mozc の辞書ソースから作った辞書は、文節境界ペナルティの表が空のまま読み込まれて動いていた。文頭の助詞が勝ち、とみ が と|見 の 2 文節に割れて 富 が候補に出なかった
+    - mozc 形式の辞書ソースに `boundary.def` が無ければ `jamo dict build` を失敗させ、`scripts/fetch-mozc.sh` での取り直しを伝える。CLI は辞書ソースの読み込み失敗を panic ではなくエラー文と終了コード 1 で返す
+    - 辞書フォーマットを v4 に上げ、boundary セクションを必須にした (IPAdic は全て 0 の表)。v3 の辞書は開かず、エラー文が `jamo dict build` での作り直しを伝える
+    - 精度テスト、逆変換テスト、ベンチは、辞書ファイルや辞書ソースがあるのに開けないとき、skip せずに失敗する
+    - `jamo dict info` は辞書フォーマットの実際のバージョンを出す
+- 変更したファイル: jamo-core/src/bindict/ (format.rs, build.rs, mod.rs, charcode.rs, tests.rs), jamo-core/src/mozc.rs, jamo-core/src/ipadic.rs, jamo-core/tests/accuracy_test.rs, jamo-core/tests/reverse_test.rs, jamo-core/benches/convert_bench.rs, jamo-cli/src/main.rs, jamo-cli/tests/cli_test.rs, README.md, doc/dict-format.md, doc/bench.md, doc/tasks.md, doc/current.md, doc/done.md
+- よかったこと:
+    - 動く辞書と動かない辞書を `jamo dict info` で並べると、大きさの違う節が boundary だけで、原因を 1 つの節に絞れた
+    - 同じ辞書ソースから全て 0 の表で辞書を作ると とみ が と見 になり、原因と回帰テストの効きを同じ手順で確かめられた
+- 判断:
+    - ビルドをエラーにするだけでなく、辞書フォーマットも上げた。すでに置かれている表の無い辞書は、ビルドを直しても黙って動き続ける
+    - IPAdic にも全て 0 の表を持たせ、「表が無い」という状態を無くした。読み込み側の分岐が消え、辞書は約 5 KB 増えるだけ
+    - C API の `jamo_engine_open` は今までどおり理由を返さない。fcitx5 は「辞書を開けません」を出し、対処は辞書の作り直しで同じ
+- 残課題: 既存の辞書バイナリは全て作り直しが要る

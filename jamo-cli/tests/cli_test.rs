@@ -396,6 +396,45 @@ fn test_cli_no_dict_hints_where_to_put_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// boundary.def の無い mozc 形式の辞書ソースからは辞書を作らず、取り直し方を伝える
+#[test]
+fn test_cli_dict_build_fails_without_boundary_def() {
+    let dir = std::env::temp_dir().join(format!("jamo_cli_no_boundary_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("id.def"),
+        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("connection_single_column.txt"), "2\n0\n0\n0\n0\n").unwrap();
+    std::fs::write(dir.join("dictionary00.txt"), "きょう\t1\t1\t3000\t今日\n").unwrap();
+    let out = dir.join("out.dict");
+
+    let build = |dir: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_jamo-cli"))
+            .args(["dict", "build", "--dict"])
+            .arg(dir)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .expect("failed to run dict build")
+    };
+    let failed = build(&dir);
+    let stderr = String::from_utf8_lossy(&failed.stderr).to_string();
+    assert_eq!(failed.status.code(), Some(1), "{stderr}");
+    assert!(!out.exists(), "辞書を作ってはいけない");
+    assert!(stderr.contains("boundary.def"), "{stderr}");
+    assert!(stderr.contains("fetch-mozc.sh"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+
+    std::fs::write(dir.join("boundary.def"), "PREFIX 名詞,一般 100\n").unwrap();
+    let built = build(&dir);
+    assert!(built.status.success(), "{built:?}");
+    assert!(out.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn test_cli_convert_multiple_texts() {
     let dir = work_dir_with_mini_dict("multi", "mini.dict");

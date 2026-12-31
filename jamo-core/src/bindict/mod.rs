@@ -1,4 +1,4 @@
-//! v3 ゼロコピー辞書 (`BinDict`)
+//! ゼロコピー辞書 (`BinDict`)
 //!
 //! ファイルレイアウト = メモリレイアウト。辞書バイト列 (Vec または mmap) を
 //! 所有し、検索時はバイト列を借用参照して必要な部分だけ読む。ロードは
@@ -53,7 +53,7 @@ pub struct SectionInfo {
     pub bytes: usize,
 }
 
-/// v3 辞書
+/// ゼロコピー辞書
 pub struct BinDict {
     data: Storage,
     layout: Layout,
@@ -358,7 +358,7 @@ impl BinDict {
         read_i16(data, m.defaults.start + r * 2)
     }
 
-    /// 境界ペナルティ表の (prefix, suffix)。表がない / 範囲外なら (0, 0)
+    /// 境界ペナルティ表の (prefix, suffix)。品詞 ID が範囲外なら (0, 0)
     #[inline]
     fn boundary(&self, id: u16) -> (i32, i32) {
         let sec = self.section(SEC_BOUNDARY);
@@ -367,6 +367,11 @@ impl BinDict {
             return (0, 0);
         }
         (read_u16(sec, off) as i32, read_u16(sec, off + 2) as i32)
+    }
+
+    /// この辞書のフォーマットのバージョン
+    pub fn format_version(&self) -> u32 {
+        VERSION
     }
 
     pub fn vocab_size(&self) -> usize {
