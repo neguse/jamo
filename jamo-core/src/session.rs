@@ -26,8 +26,15 @@ mod tests;
 use crate::dict::Dictionary;
 use crate::kana;
 use crate::learning::LearningStore;
+use crate::neural::Aligned;
 use crate::romaji::{BackspaceResult, RomajiConverter, kana_to_romaji};
 use crate::viterbi::{ConnectionCost, ConvertResult, clause_boundaries};
+
+/// 覚えておく左文脈の文字数
+const LEFT_CONTEXT_CHARS: usize = 64;
+
+/// 読み全体の変換結果を出す関数 (小型変換モデル)。引数は (左文脈、かな)
+pub type WholeConverter<'a> = &'a mut dyn FnMut(&str, &str) -> Option<Aligned>;
 
 /// セッションの状態
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +105,10 @@ pub struct Session {
     typed: String,
     /// typed が preedit と対応しなくなった (途中の編集など)。空に戻るまで続く
     typed_stale: bool,
+    /// 変換中のかなに対するモデルの出力と位置合わせ (モデルを使った変換のあいだだけ)
+    aligned: Option<Aligned>,
+    /// このセッションで確定してきた文字列の末尾 (モデルに渡す左文脈)
+    left: String,
 }
 
 impl Session {
@@ -272,6 +283,7 @@ impl Session {
     }
 
     fn clear_conversion(&mut self) {
+        self.aligned = None;
         self.clauses.clear();
         self.boundaries.clear();
         self.focus = 0;
@@ -410,12 +422,15 @@ impl Session {
 
     /// かな漢字変換を実行して Converting に遷移する。
     /// `learning` を渡すと学習済み表層が各文節候補の先頭に来る。
+    /// `whole` を渡すと、その出力 (読み全体の変換結果) の文節分けに従い、出力が各文節の候補の先頭に来る (学習済み表層はさらにその前)。
+    /// `whole` が None を返したときは渡さないのと同じ。
     pub fn convert(
         &mut self,
         dict: &dyn Dictionary,
         conn: &dyn ConnectionCost,
         n: usize,
         learning: Option<&LearningStore>,
+        whole: Option<WholeConverter>,
     ) -> Result<(), SessionError> {
         self.ensure_input()?;
         self.flush_pending();
@@ -428,7 +443,20 @@ impl Session {
             self.convert_alpha();
             return Ok(());
         }
-        let result = crate::convert_nbest(&self.kana, dict, conn, n);
+        let aligned = whole.and_then(|f| f(&self.left, &self.kana));
+        // モデルの出力の文節分けで、文節ごとの候補を作る
+        let by_model = aligned.and_then(|a| {
+            crate::try_convert_with_boundaries(&self.kana, a.boundaries(), dict, conn, n)
+                .ok()
+                .map(|result| (a, result))
+        });
+        let result = match by_model {
+            Some((a, result)) => {
+                self.aligned = Some(a);
+                result
+            }
+            None => crate::convert_nbest(&self.kana, dict, conn, n),
+        };
         self.apply_result(result, learning);
         self.focus = 0;
         Ok(())
@@ -467,17 +495,29 @@ impl Session {
         self.boundaries = clause_boundaries(&result.clauses);
         // 左から順に、直前文節の (学習適用後の) 表層を文脈として学習を引く
         let mut context = self.context_carry.clone();
+        let mut start = 0;
+        let ends = self.boundaries.clone();
+        let aligned = self.aligned.as_ref();
         self.clauses = result
             .clauses
             .into_iter()
-            .map(|c| {
+            .zip(ends)
+            .map(|(c, end)| {
                 let mut candidates = c.candidates;
-                if let Some(learned) = learning.and_then(|l| l.get(&context, &c.yomi)) {
-                    // 学習済み表層を候補の先頭へ (なければ先頭に挿入)
-                    if let Some(pos) = candidates.iter().position(|s| s == learned) {
+                // 候補の先頭へ (なければ先頭に挿入)
+                let mut put_first = |surface: &str| {
+                    if let Some(pos) = candidates.iter().position(|s| s == surface) {
                         candidates.remove(pos);
                     }
-                    candidates.insert(0, learned.to_string());
+                    candidates.insert(0, surface.to_string());
+                };
+                // モデルの出力のうち、この文節に当たる部分
+                if let Some(surface) = aligned.and_then(|a| a.surface(start, end)) {
+                    put_first(surface);
+                }
+                start = end;
+                if let Some(learned) = learning.and_then(|l| l.get(&context, &c.yomi)) {
+                    put_first(learned);
                 }
                 context = candidates.first().cloned().unwrap_or_default();
                 SessionClause {
@@ -549,7 +589,10 @@ impl Session {
             self.flush_pending();
             self.kana.clone()
         };
+        let left = std::mem::take(&mut self.left);
         self.reset();
+        self.left = left;
+        self.extend_left(&text);
         text
     }
 
@@ -570,6 +613,8 @@ impl Session {
             .map(|c| c.text().to_string())
             .unwrap_or_default();
         let offset = self.boundaries[n - 1];
+        self.aligned = self.aligned.take().and_then(|a| a.after(offset));
+        self.extend_left(&text);
         self.boundaries.drain(..n);
         for b in &mut self.boundaries {
             *b -= offset;
@@ -589,8 +634,30 @@ impl Session {
         }
     }
 
+    /// モデルに渡す左文脈 (このセッションで確定してきた文字列の末尾)
+    pub fn left_context(&self) -> &str {
+        &self.left
+    }
+
+    /// 左文脈を置き換える。
+    /// カーソルの前の文字列を知っているホストが、カーソルを動かしたときなどに呼ぶ。
+    /// 呼ばなければ、確定した文字列がつながっていく (`reset` で空に戻る)
+    pub fn set_left_context(&mut self, text: &str) {
+        self.left.clear();
+        self.extend_left(text);
+    }
+
+    fn extend_left(&mut self, text: &str) {
+        self.left.push_str(text);
+        let skip = self.left.chars().count().saturating_sub(LEFT_CONTEXT_CHARS);
+        if let Some((at, _)) = self.left.char_indices().nth(skip) {
+            self.left.drain(..at);
+        }
+    }
+
     /// 全状態を破棄して初期状態に戻す
     pub fn reset(&mut self) {
+        self.left.clear();
         self.romaji.reset();
         self.kana.clear();
         self.cursor = 0;

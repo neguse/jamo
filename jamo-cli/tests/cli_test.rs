@@ -695,3 +695,65 @@ fn test_cli_model_reports_bad_input() {
     assert!(stderr.contains("not a jamo model file"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_cli_convert_and_candidates_take_a_model() {
+    let Some(dict) = ipadic_dir() else { return };
+    let dir = work_dir_with_tiny_weights("use_model");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let model = path("tiny.model");
+    let (code, _, stderr) = run_jamo(&[
+        "model",
+        "build",
+        &path("weights.bin"),
+        &path("vocab"),
+        "-o",
+        &model,
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+
+    // 重みは乱数なので出力に意味は無い。モデルを通っても、文節は読み全体を覆う
+    let (code, stdout, stderr) = run_jamo(&[
+        "candidates",
+        "--dict",
+        dict,
+        "--model",
+        &model,
+        "--context",
+        "あ",
+        "kyouhaiitenkidesune",
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    let yomi: String = v["clauses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["yomi"].as_str().unwrap())
+        .collect();
+    assert_eq!(yomi, "きょうはいいてんきですね");
+
+    let (code, stdout, stderr) = run_jamo(&[
+        "convert",
+        "--dict",
+        dict,
+        "--model",
+        &model,
+        "きょうはいいてんきですね",
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stdout.trim().is_empty());
+
+    // 開けないモデルは、変換せずに理由を出して終わる
+    let (code, _, stderr) = run_jamo(&[
+        "convert",
+        "--dict",
+        dict,
+        "--model",
+        &path("missing.model"),
+        "きょうは",
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("missing.model"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

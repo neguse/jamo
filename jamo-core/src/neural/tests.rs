@@ -26,7 +26,7 @@ impl Lcg {
     }
 }
 
-const SHAPE: Shape = Shape {
+pub(crate) const SHAPE: Shape = Shape {
     vocab: 43,
     d: 32,
     layers: 2,
@@ -81,7 +81,7 @@ fn vocab(n: usize) -> Vec<String> {
     v
 }
 
-fn model_bytes(s: &Shape, seed: u32) -> Vec<u8> {
+pub(crate) fn model_bytes(s: &Shape, seed: u32) -> Vec<u8> {
     build(BuildInput {
         weights: &weights(s, seed),
         vocab: &vocab(s.vocab),
@@ -637,5 +637,141 @@ fn test_broken_weights_do_not_panic() {
             .generate(&mut w, &random_prompt(&SHAPE, 12, 3), 5)
             .unwrap();
         assert!(out.len() <= 5);
+    }
+}
+
+// --- 変換への組み込み (Converter) ---
+
+/// 特殊トークンと `chars` だけを文字表に持つモデル
+fn converter(chars: &str) -> Converter {
+    let mut vocab: Vec<String> = ["<pad>", "<eos>", "<ctx>", "<in>", "<out>", "<unk>"]
+        .map(String::from)
+        .to_vec();
+    vocab.extend(chars.chars().map(String::from));
+    let s = Shape {
+        vocab: vocab.len(),
+        ..SHAPE
+    };
+    let bytes = build(BuildInput {
+        weights: &weights(&s, 3),
+        vocab: &vocab,
+        ctx_chars: s.ctx_chars,
+    })
+    .unwrap();
+    Converter::new(Model::from_vec(bytes).unwrap())
+}
+
+fn sentence_dict() -> crate::dict::HashMapDict {
+    use crate::dict::{HashMapDict, POS_CONTENT, POS_FUNCTION};
+    let mut dict = HashMapDict::new();
+    dict.add("きょう", "今日", 0, 0, -3000, POS_CONTENT);
+    dict.add("きょう", "京", 0, 0, -2000, POS_CONTENT);
+    dict.add("は", "は", 1, 1, -3000, POS_FUNCTION);
+    dict.add("てんき", "天気", 0, 0, -5000, POS_CONTENT);
+    dict
+}
+
+#[test]
+fn test_converter_prompt_has_the_form_used_in_training() {
+    use crate::viterbi::SimpleConnectionCost;
+    let c = converter("あいうえおかキョウハテン今日京は天気");
+    let dict = sentence_dict();
+    let (p, max_new) = c
+        .prompt(
+            "あいうえおか",
+            "きょうはてんき",
+            &dict,
+            &SimpleConnectionCost,
+        )
+        .unwrap();
+    let ids = |s: &str| -> Vec<u16> { s.chars().map(|ch| c.model().id(ch)).collect() };
+    // 左文脈は末尾の 5 文字 (ctx_chars)、読みはカタカナ
+    let mut expected = vec![CTX];
+    expected.extend(ids("いうえおか"));
+    expected.push(IN);
+    expected.extend(ids("キョウハテンキ"));
+    expected.push(OUT);
+    assert_eq!(p.ids, expected);
+    assert_eq!(max_new, 7 + 8);
+    // 読みの位置に、変換の文節 (きょうは | てんき) と、その候補を重ねる
+    assert_eq!(p.mark[7..14], [1, 2, 2, 2, 1, 2, 2]);
+    let rank = |r: usize| -> Vec<u16> { (7..14).map(|t| p.cand[t * 4 + r]).collect() };
+    assert_eq!(rank(0), ids("今今日は天天気"));
+    assert_eq!(rank(1)[..4], ids("京京はは"));
+    // 読みの外には何も重ねない
+    assert!(p.cand[..7 * 4].iter().all(|&v| v == 0));
+    assert!(p.mark[..7].iter().all(|&v| v == 0));
+}
+
+#[test]
+fn test_converter_skips_one_clause_without_left_context() {
+    use crate::viterbi::SimpleConnectionCost;
+    let c = converter("キョウハテン今日京は天気");
+    let dict = sentence_dict();
+    assert!(
+        c.prompt("", "きょうは", &dict, &SimpleConnectionCost)
+            .is_none()
+    );
+    assert!(
+        c.prompt("は", "きょうは", &dict, &SimpleConnectionCost)
+            .is_some()
+    );
+    assert!(
+        c.prompt("", "きょうはてんき", &dict, &SimpleConnectionCost)
+            .is_some()
+    );
+}
+
+#[test]
+fn test_converter_keeps_room_for_the_output() {
+    use crate::viterbi::SimpleConnectionCost;
+    let c = converter("キョウハテン今日京は天気");
+    let dict = sentence_dict();
+    let prompt = |n: usize| {
+        let kana: String = "きょうはてんき".chars().cycle().take(n).collect();
+        c.prompt("はははははは", &kana, &dict, &SimpleConnectionCost)
+    };
+    // 位置は 128。読み 56 文字と出力 64 文字のほかに、左文脈は 4 文字しか入らない
+    assert_eq!(prompt(56).unwrap().0.ids.len(), 1 + 4 + 1 + 56 + 1);
+    // 読み 58 文字なら左文脈なし
+    assert_eq!(prompt(58).unwrap().0.ids.len(), 1 + 1 + 58 + 1);
+    // それより長い読みには使わない
+    assert!(prompt(59).is_none());
+}
+
+#[test]
+fn test_generation_tells_whether_it_ended() {
+    // 上限より前に、1 個以上出して終わるモデルとプロンプトを探す
+    let (m, p, len) = (0..8)
+        .flat_map(|model_seed| (0..12).map(move |seed| (model_seed, seed)))
+        .find_map(|(model_seed, seed)| {
+            let m = model(&SHAPE, model_seed);
+            let p = random_prompt(&SHAPE, 9, seed);
+            let len = m.generate(&mut Work::new(&m), &p, 100).unwrap().len();
+            (0 < len && len < 100).then_some((m, p, len))
+        })
+        .unwrap();
+    let mut w = Work::new(&m);
+    let mut g = m.begin(&mut w, &p, 100).unwrap();
+    assert_eq!(g.by_ref().count(), len);
+    assert!(g.finished());
+    // 同じ個数で打ち切ると、終わったかどうかは分からない
+    let mut g = m.begin(&mut w, &p, len).unwrap();
+    assert_eq!(g.by_ref().count(), len);
+    assert!(!g.finished());
+}
+
+#[test]
+fn test_converter_output_covers_the_reading() {
+    use crate::viterbi::SimpleConnectionCost;
+    // 重みは乱数なので出力に意味は無い。使えない出力は None、使える出力は読み全体に当たる
+    let mut c = converter("キョウハテン今日京は天気");
+    let dict = sentence_dict();
+    for kana in ["きょうはてんき", "てんきはきょう", "きょうはきょうはてんき"]
+    {
+        if let Some(a) = c.convert("は", kana, &dict, &SimpleConnectionCost) {
+            assert_eq!(a.boundaries().last(), Some(&kana.len()));
+            assert!(!a.text().is_empty());
+        }
     }
 }

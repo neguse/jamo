@@ -18,6 +18,7 @@ use std::ptr;
 
 use crate::bindict::BinDict;
 use crate::learning::LearningStore;
+use crate::neural::Converter;
 use crate::session::{Session, SessionError, SessionState, Transform};
 
 #[cfg(test)]
@@ -66,6 +67,8 @@ pub struct JamoCEngine {
     dict: BinDict,
     /// 変換学習 (エンジン単位で全セッション共有)
     learning: RefCell<LearningStore>,
+    /// 小型変換モデル (`jamo_engine_load_model` で読んだときだけ)
+    neural: RefCell<Option<Converter>>,
 }
 
 /// バイナリ辞書ファイルからエンジンを生成
@@ -88,8 +91,38 @@ pub unsafe extern "C" fn jamo_engine_open(dict_path: *const c_char) -> *mut Jamo
         Ok(dict) => Box::into_raw(Box::new(JamoCEngine {
             dict,
             learning: RefCell::new(LearningStore::default()),
+            neural: RefCell::new(None),
         })),
         Err(_) => ptr::null_mut(),
+    }
+}
+
+/// 小型変換モデルのファイルを読む。読めたあとの変換は、モデルの出力を各文節の候補の先頭に出す。
+///
+/// 成功時は JAMO_OK、失敗時 (ファイルが無い、形式が違う) は JAMO_ERR を返し、エンジンはそれまでの状態のまま。
+///
+/// # Safety
+/// `engine` は `jamo_engine_open` が返した有効なポインタ、`model_path` は有効なヌル終端 UTF-8 文字列を指すこと。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jamo_engine_load_model(
+    engine: *const JamoCEngine,
+    model_path: *const c_char,
+) -> i32 {
+    let Some(engine) = (unsafe { engine.as_ref() }) else {
+        return JAMO_ERR;
+    };
+    if model_path.is_null() {
+        return JAMO_ERR;
+    }
+    let Ok(path) = unsafe { CStr::from_ptr(model_path) }.to_str() else {
+        return JAMO_ERR;
+    };
+    match Converter::open(Path::new(path)) {
+        Ok(converter) => {
+            *engine.neural.borrow_mut() = Some(converter);
+            JAMO_OK
+        }
+        Err(_) => JAMO_ERR,
     }
 }
 
@@ -164,6 +197,31 @@ pub unsafe extern "C" fn jamo_session_reset(session: *mut JamoCSession) {
     if let Some(s) = unsafe { session.as_mut() } {
         s.session.reset();
     }
+}
+
+/// 変換モデルに渡す左文脈 (カーソルの前の文字列) を置き換える。
+///
+/// 呼ばなければ、このセッションで確定した文字列がつながっていく (`jamo_session_reset` で空に戻る)。
+/// カーソルの前の文字列を知っているホストが、カーソルを動かしたときなどに呼ぶ。
+///
+/// # Safety
+/// `session` は有効なセッションポインタ、`text` は有効なヌル終端 UTF-8 文字列を指すこと。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jamo_session_set_left_context(
+    session: *mut JamoCSession,
+    text: *const c_char,
+) -> i32 {
+    let Some(s) = (unsafe { session.as_mut() }) else {
+        return JAMO_ERR;
+    };
+    if text.is_null() {
+        return JAMO_ERR;
+    }
+    let Ok(text) = unsafe { CStr::from_ptr(text) }.to_str() else {
+        return JAMO_ERR;
+    };
+    s.session.set_left_context(text);
+    JAMO_OK
 }
 
 /// 現在の状態 (JAMO_STATE_*) を返す
@@ -411,10 +469,19 @@ pub unsafe extern "C" fn jamo_session_convert(session: *mut JamoCSession, n: u32
     };
     let engine = unsafe { &*s.engine };
     let learning = engine.learning.borrow();
-    match s
-        .session
-        .convert(&engine.dict, &engine.dict, n as usize, Some(&learning))
-    {
+    let mut neural = engine.neural.borrow_mut();
+    let mut whole = |left: &str, kana: &str| {
+        neural
+            .as_mut()
+            .and_then(|c| c.convert(left, kana, &engine.dict, &engine.dict))
+    };
+    match s.session.convert(
+        &engine.dict,
+        &engine.dict,
+        n as usize,
+        Some(&learning),
+        Some(&mut whole),
+    ) {
         Ok(()) => JAMO_OK,
         Err(e) => error_code(e),
     }

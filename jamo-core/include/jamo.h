@@ -109,6 +109,17 @@ extern "C" {
 struct jamo_engine_t *jamo_engine_open(const char *dict_path);
 
 /**
+ * 小型変換モデルのファイルを読む。読めたあとの変換は、モデルの出力を各文節の候補の先頭に出す。
+ *
+ * 成功時は JAMO_OK、失敗時 (ファイルが無い、形式が違う) は JAMO_ERR を返し、エンジンはそれまでの状態のまま。
+ *
+ * # Safety
+ * `engine` は `jamo_engine_open` が返した有効なポインタ、`model_path` は有効なヌル終端 UTF-8 文字列を指すこと。
+ */
+int32_t jamo_engine_load_model(const struct jamo_engine_t *engine,
+                               const char *model_path);
+
+/**
  * エンジンを解放
  *
  * # Safety
@@ -143,6 +154,18 @@ void jamo_session_free(struct jamo_session_t *session);
  * `session` は有効なセッションポインタであること。
  */
 void jamo_session_reset(struct jamo_session_t *session);
+
+/**
+ * 変換モデルに渡す左文脈 (カーソルの前の文字列) を置き換える。
+ *
+ * 呼ばなければ、このセッションで確定した文字列がつながっていく (`jamo_session_reset` で空に戻る)。
+ * カーソルの前の文字列を知っているホストが、カーソルを動かしたときなどに呼ぶ。
+ *
+ * # Safety
+ * `session` は有効なセッションポインタ、`text` は有効なヌル終端 UTF-8 文字列を指すこと。
+ */
+int32_t jamo_session_set_left_context(struct jamo_session_t *session,
+                                      const char *text);
 
 /**
  * 現在の状態 (JAMO_STATE_*) を返す

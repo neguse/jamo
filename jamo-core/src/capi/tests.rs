@@ -275,3 +275,76 @@ fn test_commit_prefix_api() {
         jamo_engine_free(engine);
     }
 }
+
+#[test]
+fn test_load_model_rejects_bad_arguments() {
+    let missing = cstr("/nonexistent/x.model");
+    assert_eq!(
+        unsafe { jamo_engine_load_model(ptr::null(), missing.as_ptr()) },
+        JAMO_ERR
+    );
+    let Some(e) = open_test_engine() else { return };
+    unsafe {
+        assert_eq!(jamo_engine_load_model(e, ptr::null()), JAMO_ERR);
+        assert_eq!(jamo_engine_load_model(e, missing.as_ptr()), JAMO_ERR);
+        // モデルでないファイル
+        let dict = cstr("../data/ipadic.dict");
+        assert_eq!(jamo_engine_load_model(e, dict.as_ptr()), JAMO_ERR);
+
+        // 読めなくても、変換はそれまでどおり
+        let s = jamo_session_new(e);
+        let input = cstr("kyouha");
+        jamo_session_input(s, input.as_ptr());
+        assert_eq!(jamo_session_convert(s, 5), JAMO_OK);
+        assert!(jamo_session_clause_count(s) >= 1);
+        jamo_session_free(s);
+        jamo_engine_free(e);
+    }
+}
+
+#[test]
+fn test_convert_with_a_loaded_model() {
+    use crate::neural::tests::{SHAPE, model_bytes};
+    let Some(e) = open_test_engine() else { return };
+    let path = std::env::temp_dir().join(format!("jamo-capi-{}.model", std::process::id()));
+    std::fs::write(&path, model_bytes(&SHAPE, 5)).unwrap();
+    let cpath = cstr(path.to_str().unwrap());
+    unsafe {
+        assert_eq!(jamo_engine_load_model(e, cpath.as_ptr()), JAMO_OK);
+        std::fs::remove_file(&path).ok();
+
+        // 重みは乱数なので出力に意味は無い。モデルを通っても、変換は読み全体の文節を返す
+        let s = jamo_session_new(e);
+        let left = cstr("今日は");
+        assert_eq!(jamo_session_set_left_context(s, left.as_ptr()), JAMO_OK);
+        let input = cstr("kyouhaiitenkidesune");
+        jamo_session_input(s, input.as_ptr());
+        assert_eq!(jamo_session_convert(s, 5), JAMO_OK);
+        let count = jamo_session_clause_count(s);
+        assert!(count >= 1);
+        let yomi: String = (0..count as u32)
+            .map(|i| read_str(jamo_session_clause_yomi(s, i)))
+            .collect();
+        assert_eq!(yomi, "きょうはいいてんきですね");
+        assert!(!read_str(jamo_session_commit(s)).is_empty());
+        jamo_session_free(s);
+        jamo_engine_free(e);
+    }
+}
+
+#[test]
+fn test_set_left_context_rejects_null() {
+    let text = cstr("今日は");
+    assert_eq!(
+        unsafe { jamo_session_set_left_context(ptr::null_mut(), text.as_ptr()) },
+        JAMO_ERR
+    );
+    let Some(e) = open_test_engine() else { return };
+    unsafe {
+        let s = jamo_session_new(e);
+        assert_eq!(jamo_session_set_left_context(s, ptr::null()), JAMO_ERR);
+        assert_eq!(jamo_session_set_left_context(s, text.as_ptr()), JAMO_OK);
+        jamo_session_free(s);
+        jamo_engine_free(e);
+    }
+}
