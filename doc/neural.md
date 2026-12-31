@@ -50,8 +50,9 @@ n-gram 表の効果は、表の有無だけを変えた 2 本の学習で比べ�
 | `infer.c` の `i8` | 180.0M | 4.6 / 10.2 / 20.8 ms |
 | `infer_neon.c` (SDOT を使わない) | 53.2M | 1.9 / 4.4 / 9.6 ms |
 | `infer_neon.c` (SDOT を使う) | - | 1.5 / 3.6 / 8.0 ms |
+| jamo-core (`neon` feature) | 73.8M | - |
 
-408 MHz の 0.5 秒は 204M サイクル。平均の命令数がこれに収まるのは、1 命令あたりのサイクル数が `infer_neon.c` で 3.8 以下、`infer.c` で 1.1 以下のとき。Cortex-A7 で 1 命令に実際に何サイクルかかるか (キャッシュミスの待ちを含む) は、実機で測らないと分からない。長い入力は平均の数倍かかる (M4 の 90% 点と最大)。
+408 MHz の 0.5 秒は 204M サイクル。平均の命令数がこれに収まるのは、1 命令あたりのサイクル数が `infer_neon.c` で 3.8 以下、jamo-core で 2.7 以下、`infer.c` で 1.1 以下のとき。Cortex-A7 で 1 命令に実際に何サイクルかかるか (キャッシュミスの待ちを含む) は、実機で測らないと分からない。長い入力は平均の数倍かかる (M4 の 90% 点と最大)。
 
 Cortex-A7 向けのビルドは `zig cc -target arm-linux-musleabihf -mcpu=cortex_a7 -O3 -ffast-math -static` (zig 0.17.1)、M4 は `cc -O3 -ffast-math` (Apple clang 21.0.0)。M4 で SDOT を使わない行は `-DNO_SDOT` を付けた。
 
@@ -67,8 +68,16 @@ Cortex-A7 向けのビルドは `zig cc -target arm-linux-musleabihf -mcpu=corte
 - 出力は CPU やコンパイラによらない。浮動小数の演算の順序をコードで決め、exp と GELU を四則演算だけで計算する (C ライブラリの exp と erf は実装ごとに最後の桁が違う)。壊れた重みで計算の途中に NaN が出たときは別で、NaN のビットの並びが CPU ごとに違うので出力も変わりうる。
 - C ランナーの既定のビルドとは、exp と GELU と f32 の内積の足し順が違うので数問ずれる。n-gram 表ありのモデルで、`infer_neon.c` (gcc `-O3`、x86-64) と 1200 問のうち 1197 問が同じ出力。
 - `infer_neon.c` を `-DJAMO_MATH` でビルドすると、この 3 つを jamo-core と同じ式で計算する。その出力は `jamo model run` と 1200 問すべて一致する (gcc と clang の `-O2 -ffp-contract=off`、x86-64。n-gram 表なしのモデルも同じ)。
-- x86-64 で 1200 問に実行した命令は 200.6G (1 変換の平均 167M)。同じ機械の `infer_neon.c` (gcc `-O3`) は 207.6G。
-- 32 bit ARM 向けの専用の内積はまだ無い。Cortex-A7 向けのビルドを `qemu-arm` で動かすと 1 変換に平均 4 億命令かかり (IME-bench の 100 問)、0.5 秒に収まらない。
+- x86-64 で 1200 問に実行した命令は 196.6G (1 変換の平均 164M)。同じ機械の `infer_neon.c` (gcc `-O3`) は 207.6G。
+- 32 bit ARM (NEON) では、8 bit の内積と、注意の f32 の内積と重みつきの和に、手で書いた命令列を使う (`jamo-core/src/neural/kernel_arm.rs`)。コンパイラは 32 bit ARM でこれらをベクトル命令にしない。cargo の `neon` feature で選び、NEON を持つ CPU 向けにビルドする。
+
+  ```bash
+  RUSTFLAGS="-C target-cpu=cortex-a7" cargo build --release -p jamo-cli --features jamo-core/neon --target armv7-unknown-linux-musleabihf
+  ```
+
+- Cortex-A7 向けのビルドを `qemu-arm` で動かして数えた命令は、1200 問の 1 変換の平均で 73.8M (`infer_neon.c` は 53.2M)。IME-bench の同じ 100 問では、`neon` なしが 1 変換 407M、`neon` ありが 50M、`infer_neon.c` が 40M。出力は x86-64 のビルドと 1200 問すべて一致する。
+- `infer_neon.c` との差は f32 のまま 1 要素ずつ計算している部分 (8 bit への丸め、GELU、正規化、行列積の後の倍率と bias)。`infer_neon.c` はここも NEON で計算する。
+- NEON の f32 の演算は、絶対値が 2^-126 (約 1.2e-38) より小さい数を 0 として扱う。そういう数が結果を左右する重みでは、`neon` のビルドの出力がほかのビルドと変わりうる。
 
 ### 確かめていないこと
 

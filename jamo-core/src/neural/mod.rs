@@ -9,6 +9,8 @@
 //! 生成は 1 文字ずつ進める。
 
 mod build;
+#[cfg(all(target_arch = "arm", feature = "neon"))]
+mod kernel_arm;
 // ファイルフォーマットの内部定数は C API のヘッダに出さない
 /// cbindgen:ignore
 mod format;
@@ -25,7 +27,8 @@ pub use build::{BuildInput, build};
 use format::{Layout, MARKS, Mat, SPECIALS, invalid, read_f32, read_u32};
 pub use format::{Shape, VERSION};
 use kernel::{
-    Act, BLOCK, dot_f, dot_plain, dot4, exp_shifted, gelu, gelu_table, layernorm, quantize,
+    Act, BLOCK, GeluTable, add_scaled, dot_f, dot_plain, dot4, exp_shifted, gelu, gelu_table,
+    layernorm, quantize,
 };
 
 use crate::storage::Storage;
@@ -78,7 +81,7 @@ pub struct Model {
     layers: Vec<LayerFloats>,
     normw: Vec<f32>,
     normb: Vec<f32>,
-    gelu: Vec<f32>,
+    gelu: Box<GeluTable>,
 }
 
 /// 推論の作業領域。モデルごとに 1 つ作って使い回す
@@ -291,6 +294,13 @@ impl Model {
         }
     }
 
+    /// 行ごとの倍率 (f32 のバイト列)
+    fn scales(&self, m: &Mat) -> &[[u8; 4]] {
+        self.data.bytes()[m.scale..m.scale + 4 * m.rows]
+            .as_chunks()
+            .0
+    }
+
     /// `y[t * stride + r] = (行 r) · (入力 t) (+ bias[r])`。入力 t は 8 bit のベクトル
     /// `xq[t * cols..]` と倍率 `xs[t]`。位置は、その入力と 4 行ぶんの重みがキャッシュに一緒に
     /// 載る数ずつ進める。
@@ -303,29 +313,32 @@ impl Model {
         y: &mut [f32],
         stride: usize,
     ) {
-        let q = self.q(m);
-        let chunk = (CACHE_BYTES / m.cols).max(1);
+        let cols = m.cols;
         let full = m.rows & !3;
-        let input = |t: usize| &xq[t * m.cols..(t + 1) * m.cols];
+        let (packed, plain) = self.q(m).split_at(full * cols);
+        let (scales, plain_scales) = self.scales(m).split_at(full);
+        let chunk = (CACHE_BYTES / cols).max(1);
         for t0 in (0..xs.len()).step_by(chunk) {
             let t1 = (t0 + chunk).min(xs.len());
-            for r in (0..full).step_by(4) {
-                let group = &q[r * m.cols..(r + 4) * m.cols];
-                let scale: [f32; 4] = std::array::from_fn(|k| self.scale(m, r + k));
-                let b: [f32; 4] = std::array::from_fn(|k| bias.map_or(0.0, |b| b[r + k]));
-                for t in t0..t1 {
-                    let d = dot4(group, input(t));
+            let inputs = &xq[t0 * cols..t1 * cols];
+            let groups = packed.chunks_exact(4 * cols).zip(scales.as_chunks::<4>().0);
+            for (g, (group, scale)) in groups.enumerate() {
+                let r = 4 * g;
+                let scale = scale.map(f32::from_le_bytes);
+                let b = bias.map_or([0.0; 4], |b| [b[r], b[r + 1], b[r + 2], b[r + 3]]);
+                for (x, t) in inputs.chunks_exact(cols).zip(t0..) {
+                    let d = dot4(group, x);
                     let out = &mut y[t * stride + r..t * stride + r + 4];
                     for k in 0..4 {
-                        out[k] = d[k] as f32 * (scale[k] * xs[t]) + b[k];
+                        out[k] = d[k] * (scale[k] * xs[t]) + b[k];
                     }
                 }
             }
-            for r in full..m.rows {
-                let row = &q[r * m.cols..(r + 1) * m.cols];
-                let (scale, b) = (self.scale(m, r), bias.map_or(0.0, |b| b[r]));
-                for t in t0..t1 {
-                    y[t * stride + r] = dot_plain(row, input(t)) as f32 * (scale * xs[t]) + b;
+            for (i, (row, scale)) in plain.chunks_exact(cols).zip(plain_scales).enumerate() {
+                let r = full + i;
+                let (scale, b) = (f32::from_le_bytes(*scale), bias.map_or(0.0, |b| b[r]));
+                for (x, t) in inputs.chunks_exact(cols).zip(t0..) {
+                    y[t * stride + r] = dot_plain(row, x) as f32 * (scale * xs[t]) + b;
                 }
             }
         }
@@ -450,10 +463,7 @@ impl Model {
                     out.fill(0.0);
                     for (j, &e) in sc.iter().enumerate() {
                         let weight = e / sum;
-                        let value = &vc[j * d + k * dh..j * d + (k + 1) * dh];
-                        for i in 0..dh {
-                            out[i] += weight * value[i];
-                        }
+                        add_scaled(out, &vc[j * d + k * dh..j * d + (k + 1) * dh], weight);
                     }
                 }
                 w.xs[t] = quantize(&w.att, &mut w.xq[t * d..(t + 1) * d]);
