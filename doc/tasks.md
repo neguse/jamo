@@ -501,6 +501,7 @@ jamo が省メモリ・高速で精度同等以上であること。結果は do
 | T226 | 32 bit ARM の残りの f32 の計算 | 8 bit への丸め、GELU、正規化、行列積の後の倍率と bias。Cortex-A7 向けビルドの命令数を `infer_neon.c` 並みにする |
 | T224 ✓ | 変換への組み込み | モデルの出力を各文節の第 1 候補にする。`neural::align` (出力の読みへの位置合わせ)、`neural::Converter`、`Session::convert` と左文脈、C API の `jamo_engine_load_model` / `jamo_session_set_left_context`、`jamo convert / candidates --model`、`scripts/neural/bench_session.py` |
 | T227 ✓ | 学習は、変換が出した第 1 候補をそのまま確定したときは記録しない | `Session::commit` / `commit_prefix` が記録するのは、選び直した文節と、学習済みの表層・文字種の変換を確定した文節だけ。モデルの出力をそのまま確定した読みが、次から左文脈によらず同じ表層になるのを防ぐ |
+| T228 ✓ | 数文節ずつ変換する打ち方での採点 | `scripts/neural/bench_chunked.py`、doc/neural.md。短く切るほど下がるが、どの切り方でもモデルありがモデルなしより上 |
 | T225 ✓ | fcitx5 からモデルを使う | 辞書と同じ場所の、同じ名前の `.model` を読む。左文脈は周辺テキストのカーソルの前、無ければ確定してきた文字列。`Session::reset` は左文脈を残す。E2E は `testjamo-badmodel` と、モデルがあるときだけの `testjamo-model` |
 
 ## Iter 9: 省メモリ辞書 (ゼロコピー v3) — T141-T149 完了 (2026-10-01)
