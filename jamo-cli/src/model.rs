@@ -105,12 +105,15 @@ fn read_prompts(bytes: &[u8], ranks: usize) -> io::Result<Vec<(Prompt, Vec<u16>)
     Ok(items)
 }
 
-/// 中央値、90% 点、最大 (ミリ秒) の JSON
+/// 中央値、90% 点、最大、合計 (ミリ秒) の JSON
 fn quantiles(mut ms: Vec<f64>) -> serde_json::Value {
     ms.sort_by(f64::total_cmp);
     let at = |f: f64| ms[((ms.len() - 1) as f64 * f) as usize];
     let round = |v: f64| (v * 1000.0).round() / 1000.0;
-    serde_json::json!({"median": round(at(0.5)), "p90": round(at(0.9)), "max": round(at(1.0))})
+    serde_json::json!({
+        "median": round(at(0.5)), "p90": round(at(0.9)), "max": round(at(1.0)),
+        "sum": round(ms.iter().sum()),
+    })
 }
 
 /// プロンプトファイルの問題を順に変換し、生成したトークンを書く。

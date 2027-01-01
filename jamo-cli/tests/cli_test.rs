@@ -609,6 +609,13 @@ fn test_cli_model_build_info_run() {
     assert_eq!(stats["items"], 2);
     assert_eq!(stats["prompt_tokens"], 12);
     assert!(stats["total_ms"]["median"].is_number(), "{stdout}");
+    // 時間の合計は、プロンプトと生成を足すと全体になる (表示は 0.001 ms に丸めてある)
+    let sum = |key: &str| stats[key]["sum"].as_f64().unwrap();
+    assert!(sum("total_ms") >= stats["total_ms"]["max"].as_f64().unwrap());
+    assert!(
+        (sum("prompt_ms") + sum("generation_ms") - sum("total_ms")).abs() < 0.01,
+        "{stdout}"
+    );
     // 出力は 問題数、問題ごとに (長さ、トークン)
     let ids = std::fs::read(dir.join("ids.bin")).unwrap();
     let u32_at = |at: usize| u32::from_le_bytes(ids[at..at + 4].try_into().unwrap()) as usize;
