@@ -68,6 +68,7 @@ pub(crate) fn mul_packed(
     // q は groups * blocks かたまり、xq は n * blocks かたまり、xs は n 要素ある。
     // y に書く先は、位置 t、組 i で t * stride + 4 * i 番目からの 4 要素で、y は (n - 1) * stride + 4 * groups 要素ある。
     // args は 20 バイトの中を読み書きするだけ。
+    // pld は q の終わりより先を指すことがあるが、メモリを読み書きする命令ではない。
     unsafe {
         asm!(
             "2:",
@@ -87,6 +88,9 @@ pub(crate) fn mul_packed(
             "vmov.i32 q11, #0",
             "mov {c}, {blocks}",
             "5:",
+            // 3 かたまり先の重みを先に取り寄せる (読むだけの合図で、範囲の外を指しても何も起きない)
+            "pld [{g}, #384]",
+            "pld [{g}, #448]",
             "vld1.8 {{d0-d3}}, [{x}]!",
             "vld1.8 {{d4-d7}}, [{g}]!",
             "vmull.s8 q12, d4, d0",
