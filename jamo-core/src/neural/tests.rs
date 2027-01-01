@@ -291,6 +291,48 @@ fn test_add_scaled_adds_each_product() {
 }
 
 #[test]
+fn test_dots_and_mix_equal_one_position_at_a_time() {
+    let mut rng = Lcg(606);
+    for (len, stride, n) in [
+        (4, 4, 1),
+        (48, 192, 7),
+        (8, 32, 30),
+        (6, 9, 5),
+        (48, 48, 3),
+        (1, 2, 4),
+        (16, 16, 2),
+        (12, 20, 3),
+    ] {
+        // 和が丸まる値にする (丸めの無い値では、足す順を変えても同じ結果になる)
+        let rows: Vec<f32> = (0..(n - 1) * stride + len + 3)
+            .map(|_| rng.unit() * 3.0)
+            .collect();
+        let query: Vec<f32> = (0..len).map(|_| rng.unit() * 2.0).collect();
+        let mut out = vec![0f32; n];
+        dots(&query, &rows, stride, &mut out);
+        for j in 0..n {
+            let want = dot_f(&query, &rows[j * stride..j * stride + len]);
+            assert_eq!(out[j].to_bits(), want.to_bits(), "len = {len}, j = {j}");
+        }
+        let weights: Vec<f32> = (0..n).map(|_| rng.unit()).collect();
+        let start: Vec<f32> = (0..len).map(|_| rng.unit()).collect();
+        let (mut got, mut want) = (start.clone(), start);
+        mix(&mut got, &rows, stride, &weights);
+        for j in 0..n {
+            add_scaled(&mut want, &rows[j * stride..j * stride + len], weights[j]);
+        }
+        for i in 0..len {
+            assert_eq!(got[i].to_bits(), want[i].to_bits(), "len = {len}, i = {i}");
+        }
+    }
+    // 位置が無ければ何も書かない
+    let mut out = [7.0f32; 4];
+    dots(&[1.0; 4], &[], 4, &mut []);
+    mix(&mut out, &[], 4, &[]);
+    assert_eq!(out, [7.0; 4]);
+}
+
+#[test]
 fn test_round_i8_rounds_half_to_even() {
     for (v, expected) in [
         (0.5, 0),
@@ -401,6 +443,57 @@ fn test_exp_shifted_matches_exp() {
     let mut v = [1.0f32, 3.0];
     exp_shifted(&mut v, 3.0);
     assert!((v[0] - (-2.0f32).exp()).abs() < 1e-6 && v[1] == 1.0);
+}
+
+#[test]
+fn test_exp_shifted_of_a_slice_equals_exp_of_each_value() {
+    let special = [
+        0.0,
+        -0.0,
+        -87.0,
+        -87.5,
+        -86.999,
+        -1000.0,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        3.0,
+        f32::INFINITY,
+        -1e-40,
+        -0.693,
+        -0.693_147_2,
+        -43.5,
+    ];
+    let mut rng = Lcg(808);
+    for n in [1, 3, 4, 5, 8, 13, 64, 67] {
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                if i % 3 == 1 {
+                    special[(i / 3) % special.len()]
+                } else {
+                    -((rng.next() % 9000) as f32) / 100.0
+                }
+            })
+            .collect();
+        for mx in [0.0f32, -1.5] {
+            let mut v = x.clone();
+            let sum = exp_shifted(&mut v, mx);
+            let mut want_sum = 0.0f32;
+            for i in 0..n {
+                let want = exp_neg(x[i] - mx);
+                assert_eq!(
+                    v[i].to_bits(),
+                    want.to_bits(),
+                    "n = {n}, i = {i}, mx = {mx}"
+                );
+                want_sum += want;
+            }
+            assert_eq!(sum.to_bits(), want_sum.to_bits(), "n = {n}, mx = {mx}");
+        }
+    }
+    // NaN と -87 以下は e^-87、0 は 1
+    assert_eq!(exp_neg(f32::NAN), exp_neg(-87.0));
+    assert_eq!(exp_neg(-1000.0), exp_neg(-87.0));
+    assert_eq!(exp_neg(0.0), 1.0);
 }
 
 #[test]

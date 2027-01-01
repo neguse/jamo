@@ -31,8 +31,8 @@ pub use build::{BuildInput, build};
 use format::{Layout, MARKS, Mat, SPECIALS, invalid, read_f32, read_u32};
 pub use format::{Shape, VERSION};
 use kernel::{
-    Act, BLOCK, GeluTable, Packed, add_scaled, argmax, dot_f, dot_plain, exp_shifted, gelu,
-    gelu_table, layernorm, mul_packed, quantize,
+    Act, BLOCK, GeluTable, Packed, add_scaled, argmax, dot_plain, dots, exp_shifted, gelu,
+    gelu_table, layernorm, mix, mul_packed, quantize,
 };
 
 use crate::dict::Dictionary;
@@ -466,22 +466,24 @@ impl Model {
             for t in first..n {
                 let p = t0 + t;
                 for k in 0..s.heads {
+                    // この head の key と value は、位置ごとに d 要素おきに並ぶ
                     let query = &w.qkv[t * 3 * d + k * dh..t * 3 * d + (k + 1) * dh];
                     let sc = &mut w.sc[..=p];
+                    dots(query, &kc[k * dh..], d, sc);
                     let mut mx = -1e30f32;
-                    for (j, o) in sc.iter_mut().enumerate() {
-                        *o = dot_f(query, &kc[j * d + k * dh..j * d + (k + 1) * dh]) * inv;
+                    for o in sc.iter_mut() {
+                        *o *= inv;
                         if *o > mx {
                             mx = *o;
                         }
                     }
                     let sum = exp_shifted(sc, mx);
+                    for e in sc.iter_mut() {
+                        *e /= sum;
+                    }
                     let out = &mut w.att[k * dh..(k + 1) * dh];
                     out.fill(0.0);
-                    for (j, &e) in sc.iter().enumerate() {
-                        let weight = e / sum;
-                        add_scaled(out, &vc[j * d + k * dh..j * d + (k + 1) * dh], weight);
-                    }
+                    mix(out, &vc[k * dh..], d, sc);
                 }
                 w.xs[t] = quantize(&w.att, &mut w.xq[t * d..(t + 1) * d]);
             }
