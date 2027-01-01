@@ -498,7 +498,7 @@ jamo が省メモリ・高速で精度同等以上であること。結果は do
 | T221 ✓ | SDOT の無い ARM 向けの 8 bit 実行と、命令数での速さの確認 | `scripts/neural/infer_neon.c`、doc/neural.md |
 | T222 ✓ | jamo-core の 8 bit 推論とモデルファイル | `jamo-core/src/neural/`、`jamo model build / info / run` |
 | T223 ✓ | 32 bit ARM (NEON) 向けの内積 | `jamo-core/src/neural/kernel_arm.rs`、cargo の `neon` feature、CI の `arm` ジョブ |
-| T226 | 32 bit ARM の残りの f32 の計算 | 8 bit への丸め、GELU、正規化、行列積の後の倍率と bias。Cortex-A7 向けビルドの命令数を `infer_neon.c` 並みにする |
+| T226 ✓ | 32 bit ARM の残りの f32 の計算 | 行列の積 (4 行の組、位置、32 列のループと、倍率と bias)、8 bit への丸め、正規化、GELU、出力の最大値探しを `kernel_arm.rs` に手で書いた。どの CPU でも動く実装は `kernel_plain.rs`。Cortex-A7 向けビルドの命令数は 1 変換の平均で 73.8M → 51.8M (`infer_neon.c` は 53.2M) |
 | T224 ✓ | 変換への組み込み | モデルの出力を各文節の第 1 候補にする。`neural::align` (出力の読みへの位置合わせ)、`neural::Converter`、`Session::convert` と左文脈、C API の `jamo_engine_load_model` / `jamo_session_set_left_context`、`jamo convert / candidates --model`、`scripts/neural/bench_session.py` |
 | T227 ✓ | 学習は、変換が出した第 1 候補をそのまま確定したときは記録しない | `Session::commit` / `commit_prefix` が記録するのは、選び直した文節と、学習済みの表層・文字種の変換を確定した文節だけ。モデルの出力をそのまま確定した読みが、次から左文脈によらず同じ表層になるのを防ぐ |
 | T228 ✓ | 数文節ずつ変換する打ち方での採点 | `scripts/neural/bench_chunked.py`、doc/neural.md。短く切るほど下がるが、どの切り方でもモデルありがモデルなしより上 |

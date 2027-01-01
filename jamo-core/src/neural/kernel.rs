@@ -9,41 +9,27 @@ pub(crate) const BLOCK: usize = 32;
 pub(crate) const GELU_N: usize = 2048;
 
 /// 1.5 × 2^23。足すと、小数部が丸められた整数が float の下位ビットに残る
-const MAGIC: f32 = 12_582_912.0;
-
-/// 行列に入れるベクトルの 1 要素。値は [-127, 127]。
-///
-/// 16 bit で持つと、コンパイラが内積を「16 bit の積 2 つの和」の命令 (x86 の pmaddwd など) にまとめる。
-/// 8 bit のまま渡すと、積を 1 つずつ広げる遅い形になる。
-#[cfg(not(all(target_arch = "arm", feature = "neon")))]
-pub(crate) type Act = i16;
-
-/// 行列に入れるベクトルの 1 要素。値は [-127, 127]。手で書いた内積は 8 bit のまま読む
-#[cfg(all(target_arch = "arm", feature = "neon"))]
-pub(crate) type Act = i8;
+pub(crate) const MAGIC: f32 = 12_582_912.0;
 
 #[cfg(all(target_arch = "arm", feature = "neon"))]
-pub(crate) use super::kernel_arm::{add_scaled, dot_f, dot4};
-
-/// 4 行を詰めた重み `g` と入力 `x` の内積 4 つ (整数の和を f32 にしたもの)。
-///
-/// `g` は 32 列ごとに (行 0 の 32 列、行 1 の 32 列、行 2、行 3) が並ぶ。
-/// `x.len()` は 32 の倍数で、`g.len() == 4 * x.len()`。
+pub(crate) use super::kernel_arm::{
+    Act, add_scaled, argmax, dot_f, gelu, mul_packed, normalize, quantize,
+};
 #[cfg(not(all(target_arch = "arm", feature = "neon")))]
-#[inline]
-pub(crate) fn dot4(g: &[u8], x: &[Act]) -> [f32; 4] {
-    let mut acc = [0i32; 4];
-    let (groups, inputs) = (g.as_chunks::<{ 4 * BLOCK }>().0, x.as_chunks::<BLOCK>().0);
-    for (gb, xb) in groups.iter().zip(inputs) {
-        for (a, row) in acc.iter_mut().zip(gb.as_chunks::<BLOCK>().0) {
-            let mut s = 0i32;
-            for (&w, &v) in row.iter().zip(xb) {
-                s = s.wrapping_add((w as i8 as i32).wrapping_mul(v as i32));
-            }
-            *a = a.wrapping_add(s);
-        }
-    }
-    acc.map(|v| v as f32)
+pub(crate) use super::kernel_plain::{
+    Act, add_scaled, argmax, dot_f, gelu, mul_packed, normalize, quantize,
+};
+
+/// 行列のうち、4 行ずつ詰めた部分。
+///
+/// 重みの 1 かたまりは (行 0 の 32 列、行 1 の 32 列、行 2、行 3) で、4 行は `blocks` かたまりで 1 組になる。
+pub(crate) struct Packed<'a> {
+    pub q: &'a [[u8; 4 * BLOCK]],
+    /// 4 行 1 組のかたまりの数 (列数 / 32)
+    pub blocks: usize,
+    /// 行ごとの倍率 (f32 のバイト列)
+    pub scales: &'a [[u8; 4]],
+    pub bias: Option<&'a [f32]>,
 }
 
 /// 詰めていない 1 行と入力の内積
@@ -58,64 +44,6 @@ pub(crate) fn dot_plain(row: &[u8], x: &[Act]) -> i32 {
 pub(crate) fn round_i8(v: f32) -> i8 {
     let n = ((v + MAGIC).to_bits() as i32).wrapping_sub(MAGIC.to_bits() as i32);
     n.clamp(-127, 127) as i8
-}
-
-/// `q[c] = x[c] / s` を丸めたもの。`s = max|x| / 127` を返す
-pub(crate) fn quantize(x: &[f32], q: &mut [Act]) -> f32 {
-    let mut lanes = [0f32; 4];
-    let (chunks, rest) = x.as_chunks::<4>();
-    for c in chunks {
-        for i in 0..4 {
-            let a = c[i].abs();
-            if a > lanes[i] {
-                lanes[i] = a;
-            }
-        }
-    }
-    let mut mx = 1e-12f32;
-    for a in lanes.into_iter().chain(rest.iter().map(|v| v.abs())) {
-        if a > mx {
-            mx = a;
-        }
-    }
-    let inv = 127.0 / mx;
-    for (o, &v) in q.iter_mut().zip(x) {
-        *o = round_i8(v * inv) as Act;
-    }
-    mx / 127.0
-}
-
-/// f32 の内積。4 つの和を並べて進め、最後に (0 + 1) + (2 + 3) で足す
-#[cfg(not(all(target_arch = "arm", feature = "neon")))]
-#[inline]
-pub(crate) fn dot_f(a: &[f32], b: &[f32]) -> f32 {
-    let mut l = [0f32; 4];
-    let ((ac, ar), (bc, br)) = (a.as_chunks::<4>(), b.as_chunks::<4>());
-    for (x, y) in ac.iter().zip(bc) {
-        for i in 0..4 {
-            l[i] += x[i] * y[i];
-        }
-    }
-    let mut s = (l[0] + l[1]) + (l[2] + l[3]);
-    for (x, y) in ar.iter().zip(br) {
-        s += x * y;
-    }
-    s
-}
-
-/// `out[i] += weight * value[i]`
-#[cfg(not(all(target_arch = "arm", feature = "neon")))]
-#[inline]
-pub(crate) fn add_scaled(out: &mut [f32], value: &[f32], weight: f32) {
-    let ((oc, or), (vc, vr)) = (out.as_chunks_mut::<4>(), value.as_chunks::<4>());
-    for (o, v) in oc.iter_mut().zip(vc) {
-        for i in 0..4 {
-            o[i] += weight * v[i];
-        }
-    }
-    for (o, &v) in or.iter_mut().zip(vr) {
-        *o += weight * v;
-    }
 }
 
 /// `x <= 0` の exp。2^n × 多項式 (単精度の Cephes の形)
@@ -151,7 +79,7 @@ pub(crate) fn exp_shifted(v: &mut [f32], mx: f32) -> f32 {
     sum
 }
 
-/// `y = (x - 平均) / sqrt(分散 + 1e-5) * w + b`
+/// `y = (x - 平均) / sqrt(分散 + 1e-5) * w + b`。平均と分散の和は先頭から順に足す
 pub(crate) fn layernorm(x: &[f32], w: &[f32], b: &[f32], y: &mut [f32]) {
     let n = x.len() as f32;
     let mut mean = 0.0;
@@ -164,9 +92,7 @@ pub(crate) fn layernorm(x: &[f32], w: &[f32], b: &[f32], y: &mut [f32]) {
         var += (v - mean) * (v - mean);
     }
     let inv = 1.0 / (var / n + 1e-5).sqrt();
-    for i in 0..x.len() {
-        y[i] = (x[i] - mean) * inv * w[i] + b[i];
-    }
+    normalize(x, mean, inv, w, b, y);
 }
 
 /// e^(-y)。0 <= y <= 36
@@ -216,18 +142,18 @@ pub(crate) fn gelu_table() -> Box<GeluTable> {
     table
 }
 
-/// `u[i] = gelu(u[i])`。[-8, 8] は表の線形補間、8 以上はそのまま
-pub(crate) fn gelu(u: &mut [f32], table: &GeluTable) {
-    const TOP: f32 = GELU_N as f32 - 0.01;
-    for v in u.iter_mut() {
-        let x = *v;
-        // NaN は表の先頭になる
-        let t = (x + 8.0) * 128.0;
-        let t = if t > 0.0 { t } else { 0.0 };
-        let t = if t < TOP { t } else { TOP };
-        let k = t as usize;
-        let [y, step] = table[k.min(GELU_N)];
-        let y = y + (t - k as f32) * step;
-        *v = if x >= 8.0 { x } else { y };
-    }
+/// 表の最後の刻みのすぐ手前。これより上の位置は、ここに丸める
+pub(crate) const GELU_TOP: f32 = GELU_N as f32 - 0.01;
+
+/// GELU。[-8, 8] は表の線形補間、8 以上はそのまま
+#[inline]
+pub(crate) fn gelu_one(x: f32, table: &GeluTable) -> f32 {
+    // NaN は表の先頭になる
+    let t = (x + 8.0) * 128.0;
+    let t = if t > 0.0 { t } else { 0.0 };
+    let t = if t < GELU_TOP { t } else { GELU_TOP };
+    let k = t as usize;
+    let [y, step] = table[k.min(GELU_N)];
+    let y = y + (t - k as f32) * step;
+    if x >= 8.0 { x } else { y }
 }

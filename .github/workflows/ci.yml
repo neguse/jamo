@@ -30,7 +30,7 @@ jobs:
         run: cargo test
 
   arm:
-    # 32 bit ARM (NEON) 向けの手書きの内積は、他のジョブではコンパイルされない
+    # 32 bit ARM (NEON) 向けの手書きの命令列は、他のジョブではコンパイルされない
     runs-on: ubuntu-latest
     env:
       CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_RUNNER: qemu-arm
