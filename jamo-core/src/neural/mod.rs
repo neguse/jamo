@@ -12,6 +12,8 @@ mod align;
 mod build;
 #[cfg(all(target_arch = "arm", feature = "neon"))]
 mod kernel_arm;
+#[cfg(not(all(target_arch = "arm", feature = "neon")))]
+mod kernel_plain;
 // ファイルフォーマットの内部定数は C API のヘッダに出さない
 /// cbindgen:ignore
 mod format;
@@ -29,8 +31,8 @@ pub use build::{BuildInput, build};
 use format::{Layout, MARKS, Mat, SPECIALS, invalid, read_f32, read_u32};
 pub use format::{Shape, VERSION};
 use kernel::{
-    Act, BLOCK, GeluTable, add_scaled, dot_f, dot_plain, dot4, exp_shifted, gelu, gelu_table,
-    layernorm, quantize,
+    Act, BLOCK, GeluTable, Packed, add_scaled, argmax, dot_f, dot_plain, exp_shifted, gelu,
+    gelu_table, layernorm, mul_packed, quantize,
 };
 
 use crate::dict::Dictionary;
@@ -322,23 +324,18 @@ impl Model {
         let full = m.rows & !3;
         let (packed, plain) = self.q(m).split_at(full * cols);
         let (scales, plain_scales) = self.scales(m).split_at(full);
+        let packed = Packed {
+            q: packed.as_chunks().0,
+            blocks: cols / BLOCK,
+            scales,
+            bias,
+        };
         let chunk = (CACHE_BYTES / cols).max(1);
         for t0 in (0..xs.len()).step_by(chunk) {
             let t1 = (t0 + chunk).min(xs.len());
             let inputs = &xq[t0 * cols..t1 * cols];
-            let groups = packed.chunks_exact(4 * cols).zip(scales.as_chunks::<4>().0);
-            for (g, (group, scale)) in groups.enumerate() {
-                let r = 4 * g;
-                let scale = scale.map(f32::from_le_bytes);
-                let b = bias.map_or([0.0; 4], |b| [b[r], b[r + 1], b[r + 2], b[r + 3]]);
-                for (x, t) in inputs.chunks_exact(cols).zip(t0..) {
-                    let d = dot4(group, x);
-                    let out = &mut y[t * stride + r..t * stride + r + 4];
-                    for k in 0..4 {
-                        out[k] = d[k] * (scale[k] * xs[t]) + b[k];
-                    }
-                }
-            }
+            let out = &mut y[t0 * stride..];
+            mul_packed(&packed, inputs.as_chunks().0, &xs[t0..t1], out, stride);
             for (i, (row, scale)) in plain.chunks_exact(cols).zip(plain_scales).enumerate() {
                 let r = full + i;
                 let (scale, b) = (f32::from_le_bytes(*scale), bias.map_or(0.0, |b| b[r]));
@@ -475,9 +472,7 @@ impl Model {
                 w.xs[t] = quantize(&w.att, &mut w.xq[t * d..(t + 1) * d]);
             }
             self.matmul(&m.o, &w.xq, &w.xs[..n], None, &mut w.ys, d);
-            for i in 0..n * d {
-                w.hs[i] += w.ys[i];
-            }
+            add_scaled(&mut w.hs[..n * d], &w.ys[..n * d], 1.0);
             for t in 0..n {
                 layernorm(&w.hs[t * d..(t + 1) * d], &f.n2w, &f.n2b, &mut w.tmp[..d]);
                 w.xs[t] = quantize(&w.tmp[..d], &mut w.xq[t * d..(t + 1) * d]);
@@ -489,9 +484,7 @@ impl Model {
                 w.xs[t] = quantize(u, &mut w.xq[t * wide..(t + 1) * wide]);
             }
             self.matmul(&m.f2, &w.xq, &w.xs[..n], Some(&f.f2b), &mut w.ys, d);
-            for i in 0..n * d {
-                w.hs[i] += w.ys[i];
-            }
+            add_scaled(&mut w.hs[..n * d], &w.ys[..n * d], 1.0);
         }
     }
 
@@ -505,13 +498,7 @@ impl Model {
             &mut w.h,
         );
         self.matvec(&self.layout.tok, &w.h, &mut w.xq1, &mut w.logits);
-        let mut best = 0;
-        for (i, &v) in w.logits.iter().enumerate() {
-            if v > w.logits[best] {
-                best = i;
-            }
-        }
-        best as u16
+        argmax(&w.logits) as u16
     }
 
     /// プロンプトをモデルに通し、生成を始める。返す値は生成するトークンを 1 つずつ出す。

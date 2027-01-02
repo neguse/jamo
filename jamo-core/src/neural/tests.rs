@@ -123,8 +123,25 @@ fn random_prompt(s: &Shape, len: usize, seed: u32) -> Prompt {
     p
 }
 
+/// 4 行を `BLOCK` 列ごとに交互に並べる
+fn pack4(rows: &[Vec<u8>]) -> Vec<u8> {
+    let n = rows[0].len();
+    let mut g = vec![0u8; 4 * n];
+    for b in (0..n).step_by(BLOCK) {
+        for k in 0..4 {
+            g[4 * b + BLOCK * k..4 * b + BLOCK * (k + 1)].copy_from_slice(&rows[k][b..b + BLOCK]);
+        }
+    }
+    g
+}
+
+/// f32 の列を、モデルファイルと同じバイト列にする
+fn le_bytes(v: &[f32]) -> Vec<[u8; 4]> {
+    v.iter().map(|x| x.to_le_bytes()).collect()
+}
+
 #[test]
-fn test_dot4_equals_plain_sum() {
+fn test_mul_packed_equals_plain_sum() {
     let mut rng = Lcg(12345);
     for round in 0..600 {
         let n = [32, 192, 768][round % 3];
@@ -133,15 +150,17 @@ fn test_dot4_equals_plain_sum() {
             .map(|_| (0..n).map(|_| rng.byte(extreme) as u8).collect())
             .collect();
         let x: Vec<Act> = (0..n).map(|_| rng.byte(extreme) as Act).collect();
-        let mut g = vec![0u8; 4 * n];
-        for b in (0..n).step_by(BLOCK) {
-            for k in 0..4 {
-                g[4 * b + BLOCK * k..4 * b + BLOCK * (k + 1)]
-                    .copy_from_slice(&rows[k][b..b + BLOCK]);
-            }
-        }
+        let g = pack4(&rows);
+        let packed = Packed {
+            q: g.as_chunks().0,
+            blocks: n / BLOCK,
+            scales: &le_bytes(&[1.0; 4]),
+            bias: None,
+        };
         let expected: [i32; 4] = std::array::from_fn(|k| dot_plain(&rows[k], &x));
-        assert_eq!(dot4(&g, &x), expected.map(|v| v as f32), "round {round}");
+        let mut y = [0f32; 4];
+        mul_packed(&packed, x.as_chunks().0, &[1.0], &mut y, 0);
+        assert_eq!(y, expected.map(|v| v as f32), "round {round}");
         let slow: i32 = rows[0]
             .iter()
             .zip(&x)
@@ -149,6 +168,87 @@ fn test_dot4_equals_plain_sum() {
             .sum();
         assert_eq!(expected[0], slow);
     }
+}
+
+#[test]
+fn test_mul_packed_scales_each_position_and_adds_bias() {
+    const UNTOUCHED: f32 = 1234.5;
+    let mut rng = Lcg(4242);
+    for (round, (cols, groups, n, stride)) in [
+        (32, 1, 1, 0),
+        (32, 1, 3, 4),
+        (64, 2, 5, 11),
+        (192, 3, 9, 12),
+        (768, 2, 2, 9),
+        (192, 5, 1, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rows: Vec<Vec<u8>> = (0..4 * groups)
+            .map(|_| (0..cols).map(|_| rng.byte(false) as u8).collect())
+            .collect();
+        let q: Vec<u8> = rows.chunks(4).flat_map(pack4).collect();
+        let xq: Vec<Act> = (0..n * cols).map(|_| rng.byte(false) as Act).collect();
+        let xs: Vec<f32> = (0..n).map(|_| rng.unit() * 0.01).collect();
+        let scale: Vec<f32> = (0..4 * groups).map(|_| rng.unit() * 0.003).collect();
+        let bias: Vec<f32> = (0..4 * groups).map(|_| rng.unit()).collect();
+        let with_bias = round % 2 == 0;
+        let mut y = vec![UNTOUCHED; (n - 1) * stride + 4 * groups + 3];
+        let mut expected = y.clone();
+        for t in 0..n {
+            for r in 0..4 * groups {
+                let d = dot_plain(&rows[r], &xq[t * cols..(t + 1) * cols]);
+                let b = if with_bias { bias[r] } else { 0.0 };
+                expected[t * stride + r] = d as f32 * (scale[r] * xs[t]) + b;
+            }
+        }
+        let packed = Packed {
+            q: q.as_chunks().0,
+            blocks: cols / BLOCK,
+            scales: &le_bytes(&scale),
+            bias: with_bias.then_some(&bias),
+        };
+        mul_packed(&packed, xq.as_chunks().0, &xs, &mut y, stride);
+        for (i, (got, want)) in y.iter().zip(&expected).enumerate() {
+            assert_eq!(got.to_bits(), want.to_bits(), "round {round}, i = {i}");
+        }
+        // 位置が無ければ何も書かない
+        let mut y = [UNTOUCHED; 4];
+        mul_packed(&packed, &[], &[], &mut y, 4);
+        assert_eq!(y, [UNTOUCHED; 4]);
+    }
+}
+
+#[test]
+fn test_argmax_is_the_first_largest_value() {
+    let mut rng = Lcg(5);
+    for n in [1, 2, 3, 4, 5, 7, 8, 9, 43, 5557] {
+        for round in 0..40 {
+            // 値の種類を少なくして、同じ値が何度も出るようにする
+            let mut v: Vec<f32> = (0..n).map(|_| (rng.next() % 64) as f32 - 40.0).collect();
+            if round % 4 == 1 {
+                for odd in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+                    let at = rng.next() as usize % n;
+                    v[at] = odd;
+                }
+            }
+            let mut want = 0;
+            for i in 0..n {
+                if v[i] > v[want] {
+                    want = i;
+                }
+            }
+            assert_eq!(argmax(&v), want, "n = {n}, round {round}");
+        }
+    }
+    let (nan, inf) = (f32::NAN, f32::INFINITY);
+    assert_eq!(argmax(&[]), 0);
+    assert_eq!(argmax(&[nan, 1.0, 2.0, 3.0, 4.0]), 0);
+    assert_eq!(argmax(&[-inf; 9]), 0);
+    assert_eq!(argmax(&[-inf, nan, nan, nan, nan, nan]), 0);
+    assert_eq!(argmax(&[-1.0, nan, -1.0, 0.0, -0.0, inf, inf, 3.0]), 5);
+    assert_eq!(argmax(&[-0.0, 0.0, -0.0, 0.0, 0.0]), 0);
 }
 
 /// [-1, 1) の f32
@@ -227,6 +327,62 @@ fn test_quantize_scales_to_the_largest_value() {
 }
 
 #[test]
+fn test_quantize_rounds_each_value_at_every_length() {
+    let mut rng = Lcg(99);
+    for n in [1, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 192, 768] {
+        for round in 0..24 {
+            let mut x: Vec<f32> = if round % 2 == 0 {
+                (0..n).map(|_| rng.unit() * 6.0).collect()
+            } else {
+                // 最大値が 127 なら倍率は 1 で、0.5 刻みの値はちょうど半分の丸めになる
+                (0..n)
+                    .map(|_| (rng.next() % 509) as f32 * 0.5 - 127.0)
+                    .collect()
+            };
+            let peak = rng.next() as usize % n;
+            x[peak] = if round % 2 == 0 { -7.25 } else { 127.0 };
+            if round % 3 == 0 {
+                x[peak] = -x[peak];
+            }
+            let mx = x.iter().fold(1e-12f32, |m, v| m.max(v.abs()));
+            let mut q = vec![0 as Act; n];
+            let scale = quantize(&x, &mut q);
+            assert_eq!(scale.to_bits(), (mx / 127.0).to_bits());
+            for i in 0..n {
+                let want = (x[i] * (127.0 / mx)).round_ties_even().clamp(-127.0, 127.0);
+                assert_eq!(q[i], want as Act, "n = {n}, round {round}, i = {i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_layernorm_centers_scales_and_shifts() {
+    let mut rng = Lcg(2024);
+    for n in [1, 3, 4, 5, 32, 33, 192] {
+        let x: Vec<f32> = (0..n).map(|_| rng.unit() * 4.0 + 0.5).collect();
+        let w: Vec<f32> = (0..n).map(|_| rng.unit() * 2.0).collect();
+        let b: Vec<f32> = (0..n).map(|_| rng.unit()).collect();
+        let mut y = vec![0f32; n];
+        layernorm(&x, &w, &b, &mut y);
+        let mean = x.iter().fold(0f32, |s, v| s + v) / n as f32;
+        let var = x.iter().fold(0f32, |s, v| s + (v - mean) * (v - mean)) / n as f32;
+        let inv = 1.0 / (var + 1e-5).sqrt();
+        for i in 0..n {
+            let want = (x[i] - mean) * inv * w[i] + b[i];
+            assert_eq!(y[i].to_bits(), want.to_bits(), "n = {n}, i = {i}");
+        }
+        // 平均 0、分散 1 にしてから w を掛けて b を足す
+        let plain: Vec<f32> = (0..n).map(|i| (y[i] - b[i]) / w[i]).collect();
+        if n >= 32 {
+            let m = plain.iter().sum::<f32>() / n as f32;
+            let v = plain.iter().map(|p| (p - m) * (p - m)).sum::<f32>() / n as f32;
+            assert!(m.abs() < 1e-3 && (v - 1.0).abs() < 1e-2, "n = {n}: {m} {v}");
+        }
+    }
+}
+
+#[test]
 fn test_exp_shifted_matches_exp() {
     let mut worst = 0.0f64;
     let mut a = -87.0f32;
@@ -265,18 +421,66 @@ fn test_gelu_matches_known_values() {
         );
     }
     let table = gelu_table();
+    let mut xs = Vec::new();
     let mut x = -9.0f32;
-    let mut worst = 0.0f64;
     while x <= 9.0 {
-        let mut v = [x];
-        gelu(&mut v, &table);
-        worst = worst.max((v[0] as f64 - gelu_exact(x as f64)).abs());
+        xs.push(x);
         x += 0.001_37;
     }
+    let mut v = xs.clone();
+    gelu(&mut v, &table);
+    let worst = xs.iter().zip(&v).fold(0.0f64, |worst, (&x, &y)| {
+        worst.max((y as f64 - gelu_exact(x as f64)).abs())
+    });
     assert!(worst < 1e-5, "worst absolute error {worst}");
     let mut v = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 100.0, -100.0];
     gelu(&mut v, &table);
     assert_eq!(v[1..4], [f32::INFINITY, table[0][0], 100.0]);
+}
+
+#[test]
+fn test_gelu_of_a_slice_equals_gelu_of_each_value() {
+    let table = gelu_table();
+    let special = [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        100.0,
+        -100.0,
+        8.0,
+        -8.0,
+        7.999_999,
+        -7.999_999,
+        7.996,
+        0.0,
+        -0.0,
+        1e-40,
+    ];
+    let mut rng = Lcg(31);
+    for n in [1, 3, 4, 5, 8, 13, 64, 67, 768] {
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                if i % 3 == 1 {
+                    special[(i / 3) % special.len()]
+                } else {
+                    rng.unit() * 10.0
+                }
+            })
+            .collect();
+        let mut v = x.clone();
+        gelu(&mut v, &table);
+        for i in 0..n {
+            assert_eq!(
+                v[i].to_bits(),
+                gelu_one(x[i], &table).to_bits(),
+                "n = {n}, i = {i}"
+            );
+        }
+    }
+    // NaN と -8 以下は表の先頭、8 以上はそのまま
+    assert_eq!(gelu_one(f32::NAN, &table), table[0][0]);
+    assert_eq!(gelu_one(-8.0, &table), table[0][0]);
+    assert_eq!(gelu_one(8.0, &table), 8.0);
 }
 
 #[test]
