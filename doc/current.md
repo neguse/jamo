@@ -21,7 +21,7 @@
 | 12 | 完了 | 本家 mozc との比較: T180 bench-engines.py (IPC で mozc_server を駆動)、T181 文節境界ペナルティ (boundary.def)、T182 記号の全角/半角候補、T183 文節伸縮で文節を増やす |
 | 13 | 進行中 | 決まった文字列を IME で打つ: T190 逆変換 (`jamo-cli reading`)、T191 変換候補の確認 (`jamo-cli candidates`)、T192 文節の中の語の区切りが違う候補 |
 | 14 | 完了 | 使い勝手 (初めて使う人が引っかかる所を無くす): T200-T212 完了。fcitx5 の E2E は fcitx5 のあるコンテナ (CI と同じ Arch) で検証 |
-| 15 | 試作 | ニューラル変換: T220 候補を入力に取る小型変換モデルの作り方と実測 (doc/neural.md)。本体には組み込んでいない |
+| 15 | 進行中 | ニューラル変換: T220 候補を入力に取る小型変換モデルの作り方と実測 (doc/neural.md)、T222 jamo-core の 8 bit 推論 (`jamo model`)。変換にはまだ使っていない |
 
 ## ゴール (2026-10-01): mozc より省メモリ・高速で、精度は同等以上
 
@@ -64,7 +64,9 @@ mozc 形式の辞書ソースに `boundary.def` が無いと `jamo dict build` �
 
 jamo の文節候補を入力に取る文字単位の変換モデル (d=192、5 層、約 1190 万パラメータ) を学習して測った。AJIMEE-Bench 200 問で 136 (jamo 単体 101)、IME-bench v1 1000 問で 802 (同 670)。全体を 8 bit にしても 135 / 798。
 作り方は `scripts/neural/` と doc/neural.md にある。学習済みの重みは配らない (学習データのライセンスによる)。
-jamo 本体はこのモデルを使わない。推論は評価用の `scripts/neural/infer.c` と、8 bit の実行を SDOT の無い ARM 向けに速くした `infer_neon.c` だけ。
+jamo-core の `neural` モジュールが 8 bit の推論を持つ。`jamo model build` が学習スクリプトの重みからモデルファイルを作り、`jamo model run` がプロンプトを通す (135 / 797)。出力は CPU やコンパイラによらず同じで、C ランナーの `-DJAMO_MATH` ビルドと 1200 問すべて一致する。
+jamo の変換は、まだこのモデルを使わない (T224)。32 bit ARM 向けの専用の内積もまだ無く、Cortex-A7 向けのビルドは 1 変換に約 4 億命令かかる (T223)。
+評価用の C ランナーは `scripts/neural/infer.c` と、8 bit の実行を SDOT の無い ARM 向けに速くした `infer_neon.c`。
 実機 (DM250) での速さは測っていない。Cortex-A7 向けのビルドを qemu-arm で動かして数えた命令数は、1 変換の平均で `infer.c` が 180.0M、`infer_neon.c` が 53.2M (408 MHz の 0.5 秒は 204M サイクル)。
 
 ## Iter 13: 決まった文字列を IME で打つ

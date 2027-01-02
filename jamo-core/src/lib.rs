@@ -15,10 +15,12 @@ pub mod kana;
 pub mod lattice;
 pub mod learning;
 pub mod mozc;
+pub mod neural;
 pub mod number;
 pub mod reverse;
 pub mod romaji;
 pub mod session;
+mod storage;
 pub mod viterbi;
 
 use dict::Dictionary;

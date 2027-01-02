@@ -10,6 +10,7 @@ use jamo_core::session::Session;
 
 mod bench;
 mod ime_server;
+mod model;
 mod serve;
 
 /// サブコマンドの名前と使い方 (1 行目が Usage: の続き。複数行は形ごとに 1 行)
@@ -41,6 +42,14 @@ const COMMANDS: &[(&str, &[&str])] = &[
             "dict build [--dict DIR] -o <output>  辞書バイナリ構築 (DIR に id.def があれば mozc 形式)",
             "dict merge --base <dir> --extra <path>... -o <output>  辞書マージ",
             "dict info <dict>               辞書バイナリのセクション別内訳",
+        ],
+    ),
+    (
+        "model",
+        &[
+            "model build <weights.bin> <vocab dir> -o <output>  変換モデルのファイルを作る (doc/neural.md)",
+            "model info <model>             変換モデルの形と大きさ",
+            "model run <model> <prompts.bin> <out ids.bin> [max items] [first item]  プロンプトを変換して時間を測る",
         ],
     ),
     (
@@ -86,6 +95,7 @@ fn main() {
         "reading" => cmd_reading(rest),
         "serve" => cmd_serve(rest),
         "dict" => cmd_dict(rest),
+        "model" => cmd_model(rest),
         "bench" => cmd_bench(rest),
         _ => {
             eprintln!("Unknown command: {command}");
@@ -421,6 +431,21 @@ fn cmd_dict(args: &[String]) {
             eprintln!("Unknown dict subcommand: {}", args[0]);
             exit_with_usage("dict");
         }
+    }
+}
+
+fn cmd_model(args: &[String]) {
+    let number = |i: usize| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let path = |i: usize| Path::new(&args[i]);
+    let result = match (args.first().map(String::as_str), args.len()) {
+        (Some("build"), 5) if args[3] == "-o" => model::build_file(path(1), path(2), path(4)),
+        (Some("info"), 2) => model::info(path(1)),
+        (Some("run"), 4..=6) => model::run(path(1), path(2), path(3), number(4), number(5)),
+        _ => exit_with_usage("model"),
+    };
+    if let Err(e) = result {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
     }
 }
 

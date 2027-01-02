@@ -29,23 +29,8 @@ use format::*;
 use crate::bitvec::{BitRef, BitView};
 use crate::dict::{Dictionary, Entry};
 use crate::kana::{is_kana, to_hiragana, to_katakana};
+use crate::storage::Storage;
 use crate::viterbi::ConnectionCost;
-
-enum Storage {
-    Owned(Vec<u8>),
-    #[cfg(not(target_arch = "wasm32"))]
-    Mapped(memmap2::Mmap),
-}
-
-impl Storage {
-    fn bytes(&self) -> &[u8] {
-        match self {
-            Storage::Owned(v) => v,
-            #[cfg(not(target_arch = "wasm32"))]
-            Storage::Mapped(m) => m,
-        }
-    }
-}
 
 /// セクション別のサイズ内訳 (`jamo dict info`)
 pub struct SectionInfo {
@@ -68,24 +53,12 @@ impl BinDict {
     }
 
     /// ファイルを mmap して開く。変換時に触れたページだけが物理メモリに載る
-    #[cfg(not(target_arch = "wasm32"))]
+    /// (mmap がない WASM ではファイルを読み込む)
     pub fn open(path: &Path) -> io::Result<Self> {
-        let file = std::fs::File::open(path)?;
-        // SAFETY: 読み取り専用マップ。辞書ファイルは開いている間は書き換えない
-        // 前提 (書き換えられた場合も境界検査済みの読み出しなので UB にはならず
-        // 変換結果が壊れるだけ)。
-        let map = unsafe { memmap2::Mmap::map(&file)? };
-        // 辞書引きはランダムアクセスなので先読みを抑え、触れたページだけを載せる
-        // (madvise は unix のみ。Windows は既定のまま)
-        #[cfg(unix)]
-        let _ = map.advise(memmap2::Advice::Random);
-        Self::new(Storage::Mapped(map))
-    }
-
-    /// mmap がない環境 (WASM) ではファイル読み込みで開く
-    #[cfg(target_arch = "wasm32")]
-    pub fn open(path: &Path) -> io::Result<Self> {
-        Self::read(path)
+        let data = Storage::map(path)?;
+        // 辞書引きはランダムアクセスなので、触れたページだけを載せる
+        data.advise_random();
+        Self::new(data)
     }
 
     /// ファイルを読み込んで開く (mmap を使わない)

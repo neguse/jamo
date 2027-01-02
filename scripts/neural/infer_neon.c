@@ -16,7 +16,10 @@
 //   per prompt and not once per position. Generation still runs one token at a time.
 // - Rounding to 8 bits, exp and GELU do not call the C library.
 // Build with -DREF_MATH to keep the rounding, GELU and exp of infer.c; with -DNO_SDOT to keep the
-// plain NEON kernel on cores that have the dot-product instruction.
+// plain NEON kernel on cores that have the dot-product instruction; with -DJAMO_MATH to compute
+// exp, GELU and the float dot products with the formulas of jamo-core/src/neural/kernel.rs. A
+// JAMO_MATH build without -ffast-math and with -ffp-contract=off gives the outputs of
+// `jamo model run` on every CPU.
 #define _GNU_SOURCE
 #include <math.h>
 #include <stddef.h>
@@ -48,8 +51,22 @@ static void *alloc(size_t bytes) {
     return p;
 }
 
+// Rounding, exp and GELU written with NEON intrinsics.
+#if defined(__ARM_NEON) && !defined(REF_MATH) && !defined(JAMO_MATH)
+#define NEON_MATH
+#endif
+
 static float dot_f(const float *a, const float *b, int n) {
+#ifdef JAMO_MATH
+    // four running sums, joined as (0 + 1) + (2 + 3)
+    float l[4] = {0, 0, 0, 0}; int i = 0;
+    for (; i + 4 <= n; i += 4) for (int k = 0; k < 4; k++) l[k] += a[i + k] * b[i + k];
+    float s = (l[0] + l[1]) + (l[2] + l[3]);
+    for (; i < n; i++) s += a[i] * b[i];
+    return s;
+#else
     float s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i]; return s;
+#endif
 }
 
 static int32_t dot_scalar(const int8_t *a, const int8_t *b, int n) {
@@ -152,7 +169,7 @@ static float quantize_vec(const float *x, int n, int8_t *q) {
 #endif
 }
 
-#if defined(__ARM_NEON) && !defined(REF_MATH)
+#ifdef NEON_MATH
 // exp for x <= 0, four at a time: 2^n * polynomial(x - n ln 2), the single-precision Cephes form.
 static inline float32x4_t exp4(float32x4_t x) {
     const float32x4_t magic = vdupq_n_f32(12582912.0f);
@@ -172,13 +189,56 @@ static inline float32x4_t exp4(float32x4_t x) {
 }
 #endif
 
+#ifdef JAMO_MATH
+// exp for x <= 0: the arithmetic of exp4, one value at a time.
+static float exp_neg(float x) {
+    union { float f; int32_t i; } u, m, r;
+    m.f = 12582912.0f;
+    x = x > -87.0f ? x : -87.0f;
+    u.f = x * 1.44269504088896341f + m.f;
+    int32_t n = u.i - m.i; if (n < -126) n = -126; if (n > 0) n = 0;
+    float fn = (float)n;
+    x = x - fn * 0.693359375f;
+    x = x - fn * -2.12194440e-4f;
+    float y = 1.9875691500e-4f;
+    y = 1.3981999507e-3f + y * x;
+    y = 8.3334519073e-3f + y * x;
+    y = 4.1665795894e-2f + y * x;
+    y = 1.6666665459e-1f + y * x;
+    y = 5.0000001201e-1f + y * x;
+    y = (x + 1.0f) + y * (x * x);
+    r.i = (int32_t)((uint32_t)(n + 127) << 23);
+    return y * r.f;
+}
+
+// e^-y for 0 <= y <= 36, and erf by its series 2/sqrt(pi) e^(-z^2) sum 2^n z^(2n+1) / (2n+1)!!,
+// with nothing but + - * / so that every C library gives the same table.
+static double exp_neg64(double y) {
+    double r = y / 64.0, term = 1.0, sum = 1.0;
+    for (int n = 1; n <= 24; n++) { term *= -r / (double)n; sum += term; }
+    for (int k = 0; k < 6; k++) sum *= sum;
+    return sum;
+}
+static double erf_series(double z) {
+    double a = z < 0 ? -z : z;
+    if (a >= 6.0) return z < 0 ? -1.0 : 1.0;
+    double term = a, sum = a, n = 0.0;
+    while (term > sum * 1e-17) { n += 1.0; term *= 2.0 * a * a / (2.0 * n + 1.0); sum += term; }
+    double r = 1.1283791670955126 * exp_neg64(a * a) * sum;
+    return z < 0 ? -r : r;
+}
+#endif
+
 // v[j] = exp(v[j] - mx) for j < n; returns their sum. v must have room for three more floats.
 static float exp_shifted(float *v, int n, float mx) {
     float sum = 0; int j = 0;
-#if defined(__ARM_NEON) && !defined(REF_MATH)
+#ifdef NEON_MATH
     float32x4_t vmx = vdupq_n_f32(mx);
     for (int k = n; k < ((n + 3) & ~3); k++) v[k] = mx - 100.0f;
     for (; j < n; j += 4) vst1q_f32(v + j, exp4(vsubq_f32(vld1q_f32(v + j), vmx)));
+    for (j = 0; j < n; j++) sum += v[j];
+#elif defined(JAMO_MATH)
+    for (; j < n; j++) v[j] = exp_neg(v[j] - mx);
     for (j = 0; j < n; j++) sum += v[j];
 #else
     for (; j < n; j++) { v[j] = expf(v[j] - mx); sum += v[j]; }
@@ -190,12 +250,27 @@ static float exp_shifted(float *v, int n, float mx) {
 enum { GELU_N = 2048 };
 static float gelu_tab[GELU_N + 2], gelu_pair[2 * (GELU_N + 1)];   // pair i: table value i, step to value i + 1
 static void gelu_init(void) {
-    for (int i = 0; i <= GELU_N + 1; i++) { float x = (float)(i - GELU_N / 2) / 128.0f; gelu_tab[i] = 0.5f * x * (1.0f + erff(x * 0.70710678f)); }
+    for (int i = 0; i <= GELU_N + 1; i++) {
+        float x = (float)(i - GELU_N / 2) / 128.0f;
+#ifdef JAMO_MATH
+        gelu_tab[i] = (float)(0.5 * (double)x * (1.0 + erf_series((double)x / 1.4142135623730951)));
+#else
+        gelu_tab[i] = 0.5f * x * (1.0f + erff(x * 0.70710678f));
+#endif
+    }
     for (int i = 0; i <= GELU_N; i++) { gelu_pair[2 * i] = gelu_tab[i]; gelu_pair[2 * i + 1] = gelu_tab[i + 1] - gelu_tab[i]; }
 }
 static inline float gelu(float x) {
 #ifdef REF_MATH
     return 0.5f * x * (1.0f + erff(x * 0.70710678f));
+#elif defined(JAMO_MATH)
+    // the table over [-8, 8], its first entry below and x itself above
+    float t = (x + 8.0f) * 128.0f;
+    if (!(t >= 0.0f)) t = 0.0f;
+    if (t > (float)GELU_N - 0.01f) t = (float)GELU_N - 0.01f;
+    int i = (int)t; float f = t - (float)i;
+    float y = gelu_tab[i] + f * (gelu_tab[i + 1] - gelu_tab[i]);
+    return x >= 8.0f ? x : y;
 #else
     if (x <= -8.0f) return 0.0f;
     if (x >= 8.0f) return x;
@@ -207,7 +282,7 @@ static inline float gelu(float x) {
 // u[i] = gelu(u[i]) for i < n.
 static void gelu_vec(float *u, int n) {
     int i = 0;
-#if defined(__ARM_NEON) && !defined(REF_MATH)
+#ifdef NEON_MATH
     const float32x4_t eight = vdupq_n_f32(8.0f), top = vdupq_n_f32((float)GELU_N - 0.01f), zero = vdupq_n_f32(0);
     for (; i + 4 <= n; i += 4) {
         float32x4_t x = vld1q_f32(u + i);
@@ -265,13 +340,13 @@ static void matmul(const Mat *m, const int8_t *XQ, const float *XS, int T, const
         int t1 = t0 + chunk < T ? t0 + chunk : T;
         for (int r = 0; r < full; r += 4) {
             const int8_t *g = m->q + (size_t)r * m->cols;
-#if defined(__ARM_NEON) && !defined(REF_MATH)
+#ifdef NEON_MATH
             float32x4_t sc4 = vld1q_f32(m->scale + r), b4 = bias ? vld1q_f32(bias + r) : vdupq_n_f32(0);
 #endif
             for (int t = t0; t < t1; t++) {
                 int32_t d[4]; dot4_s8(g, XQ + (size_t)t * m->cols, m->cols, d);
                 float *y = Y + (size_t)t * ystride + r;
-#if defined(__ARM_NEON) && !defined(REF_MATH)
+#ifdef NEON_MATH
                 vst1q_f32(y, vaddq_f32(vmulq_f32(vcvtq_f32_s32(vld1q_s32(d)), vmulq_n_f32(sc4, XS[t])), b4));
 #else
                 for (int k = 0; k < 4; k++) y[k] = m->scale[r + k] * XS[t] * (float)d[k] + (bias ? bias[r + k] : 0.0f);
