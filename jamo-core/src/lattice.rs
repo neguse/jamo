@@ -96,6 +96,11 @@ impl Node {
 impl Lattice {
     /// 辞書を使ってラティスを構築
     pub fn build(input: &str, dict: &dyn Dictionary) -> Self {
+        Self::from_words(input.len(), Self::words(input, dict), dict)
+    }
+
+    /// 入力の各位置から始まる語のノード (辞書の語、数字列と英字列、1 文字の未知語)
+    pub fn words(input: &str, dict: &dyn Dictionary) -> Vec<Node> {
         let mut nodes = Vec::new();
 
         // 各文字位置から辞書引き。未知語でも入力を落とさないため、1文字未知語ノードも入れる。
@@ -143,7 +148,7 @@ impl Lattice {
             }
             nodes.push(Node::unknown(char_start, ch));
         }
-        Self::from_words(input.len(), nodes, dict)
+        nodes
     }
 
     /// 語のノード (開始・終了は入力上のバイト位置) から、BOS と EOS を足したラティスを作る。

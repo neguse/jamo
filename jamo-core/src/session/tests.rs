@@ -12,7 +12,8 @@ fn converting_session(input: &str) -> (Session, HashMapDict) {
     let dict = HashMapDict::test_dict();
     let mut s = Session::new();
     feed_str(&mut s, input);
-    s.convert(&dict, &SimpleConnectionCost, 5, None).unwrap();
+    s.convert(&dict, &SimpleConnectionCost, 5, None, None)
+        .unwrap();
     (s, dict)
 }
 
@@ -131,7 +132,8 @@ fn test_convert_flushes_pending_n() {
     let dict = HashMapDict::test_dict();
     let mut s = Session::new();
     feed_str(&mut s, "kyoun"); // "n" が pending に残る
-    s.convert(&dict, &SimpleConnectionCost, 5, None).unwrap();
+    s.convert(&dict, &SimpleConnectionCost, 5, None, None)
+        .unwrap();
     let all_yomi: String = s.clauses().iter().map(|c| c.yomi.as_str()).collect();
     assert_eq!(all_yomi, "きょうん"); // flush で「ん」が確定してから変換される
 }
@@ -141,7 +143,7 @@ fn test_convert_empty_is_error() {
     let dict = HashMapDict::test_dict();
     let mut s = Session::new();
     assert_eq!(
-        s.convert(&dict, &SimpleConnectionCost, 5, None),
+        s.convert(&dict, &SimpleConnectionCost, 5, None, None),
         Err(SessionError::EmptyInput)
     );
 }
@@ -236,7 +238,7 @@ fn test_convert_applies_learning() {
     store.record("", "きょうは", "京は");
     let mut s = Session::new();
     feed_str(&mut s, "kyouha");
-    s.convert(&dict, &SimpleConnectionCost, 5, Some(&store))
+    s.convert(&dict, &SimpleConnectionCost, 5, Some(&store), None)
         .unwrap();
     assert_eq!(s.clauses()[0].candidates[0], "京は");
     assert_eq!(s.preedit(), "京は");
@@ -258,7 +260,7 @@ fn test_commit_records_learning_and_next_convert_uses_it() {
 
     let mut s2 = Session::new();
     feed_str(&mut s2, "kyouha");
-    s2.convert(&dict, &SimpleConnectionCost, 5, Some(&store))
+    s2.convert(&dict, &SimpleConnectionCost, 5, Some(&store), None)
         .unwrap();
     assert_eq!(s2.preedit(), "京は");
 }
@@ -348,7 +350,8 @@ fn test_convert_uses_whole_kana_regardless_of_cursor() {
     let mut s = Session::new();
     feed_str(&mut s, "kyouha");
     s.set_cursor(1).unwrap();
-    s.convert(&dict, &SimpleConnectionCost, 5, None).unwrap();
+    s.convert(&dict, &SimpleConnectionCost, 5, None, None)
+        .unwrap();
     assert_eq!(s.preedit(), "今日は");
     s.revert().unwrap();
     assert_eq!(s.cursor(), 4); // revert 後のカーソルは末尾
@@ -405,7 +408,8 @@ fn test_convert_in_alpha_mode_offers_width_and_case() {
     let dict = HashMapDict::test_dict();
     let mut s = Session::new();
     feed_str(&mut s, "Rust");
-    s.convert(&dict, &SimpleConnectionCost, 5, None).unwrap();
+    s.convert(&dict, &SimpleConnectionCost, 5, None, None)
+        .unwrap();
     assert_eq!(s.state(), SessionState::Converting);
     assert_eq!(s.clauses().len(), 1);
     let c = &s.clauses()[0].candidates;
@@ -519,7 +523,7 @@ fn test_commit_records_previous_clause_as_context() {
     // 同じ文脈で再変換すると学習が効く
     let mut s2 = Session::new();
     feed_str(&mut s2, "kyouhatenki");
-    s2.convert(&dict, &SimpleConnectionCost, 5, Some(&store))
+    s2.convert(&dict, &SimpleConnectionCost, 5, Some(&store), None)
         .unwrap();
     assert_eq!(s2.clauses()[1].candidates[0], "てん");
 }
@@ -604,7 +608,8 @@ fn test_convert_kana_then_alpha_converts_kana_and_keeps_word() {
     let mut s = Session::new();
     feed_str(&mut s, "kyouRust");
     assert_eq!(s.preedit(), "きょうRust");
-    s.convert(&dict, &SimpleConnectionCost, 5, None).unwrap();
+    s.convert(&dict, &SimpleConnectionCost, 5, None, None)
+        .unwrap();
     assert_eq!(s.preedit(), "今日Rust");
     // Rust は 1 文字ずつの文節に割れない
     assert!(s.clauses().iter().any(|c| c.yomi.ends_with("Rust")));
@@ -720,4 +725,193 @@ fn test_transform_alpha_after_flushed_n_matches_preedit() {
     s.revert().unwrap();
     s.transform(Transform::HalfAlpha).unwrap();
     assert_eq!(s.preedit(), "can");
+}
+
+// --- 読み全体の変換結果 (小型変換モデル) を使う変換 ---
+
+fn whole_dict() -> HashMapDict {
+    use crate::dict::{POS_CONTENT, POS_FUNCTION};
+    let mut dict = HashMapDict::new();
+    dict.add("きょう", "今日", 0, 0, -3000, POS_CONTENT);
+    dict.add("きょう", "京", 0, 0, -2000, POS_CONTENT);
+    dict.add("は", "は", 1, 1, -3000, POS_FUNCTION);
+    dict.add("いい", "いい", 2, 2, -3000, POS_CONTENT);
+    dict.add("いい", "良い", 2, 2, -2500, POS_CONTENT);
+    dict.add("てんき", "天気", 0, 0, -5000, POS_CONTENT);
+    dict.add("です", "です", 4, 4, -3000, POS_FUNCTION);
+    dict.add("ね", "ね", 1, 1, -2500, POS_FUNCTION);
+    dict
+}
+
+/// 決まった文字列を返すモデル
+fn fixed<'a>(
+    text: &'a str,
+    dict: &'a HashMapDict,
+) -> impl FnMut(&str, &str) -> Option<crate::neural::Aligned> + 'a {
+    move |_left, kana| crate::neural::align(kana, text, dict, &SimpleConnectionCost)
+}
+
+fn texts(s: &Session) -> Vec<&str> {
+    s.clauses().iter().map(|c| c.text()).collect()
+}
+
+#[test]
+fn test_convert_without_model_output_is_unchanged() {
+    let dict = whole_dict();
+    let mut s = Session::new();
+    feed_str(&mut s, "きょうはいいてんきですね");
+    let mut whole = |_: &str, _: &str| None;
+    s.convert(&dict, &SimpleConnectionCost, 5, None, Some(&mut whole))
+        .unwrap();
+    assert_eq!(texts(&s), ["今日は", "いい", "天気ですね"]);
+}
+
+#[test]
+fn test_convert_puts_the_model_output_first_in_each_clause() {
+    let dict = whole_dict();
+    let mut s = Session::new();
+    feed_str(&mut s, "きょうはいいてんきですね");
+    let mut whole = fixed("京は良い天気ですね", &dict);
+    s.convert(&dict, &SimpleConnectionCost, 5, None, Some(&mut whole))
+        .unwrap();
+    assert_eq!(texts(&s), ["京は", "良い", "天気ですね"]);
+    assert_eq!(s.preedit(), "京は良い天気ですね");
+    // 変換の候補は 2 番目以降に残る
+    assert_eq!(s.clauses()[0].candidates[1], "今日は");
+    assert_eq!(s.clauses()[1].candidates[1], "いい");
+}
+
+#[test]
+fn test_model_word_missing_from_the_dictionary_is_still_first() {
+    let dict = whole_dict();
+    let mut s = Session::new();
+    feed_str(&mut s, "きょうはいいてんきですね");
+    let mut whole = fixed("今日は良い転機ですね", &dict);
+    s.convert(&dict, &SimpleConnectionCost, 5, None, Some(&mut whole))
+        .unwrap();
+    assert_eq!(texts(&s), ["今日は", "良い", "転機ですね"]);
+    assert_eq!(s.clauses()[2].candidates[1], "天気ですね");
+}
+
+#[test]
+fn test_learned_surface_comes_before_the_model_output() {
+    let dict = whole_dict();
+    let mut store = LearningStore::default();
+    store.record("", "きょうは", "今日は");
+    let mut s = Session::new();
+    feed_str(&mut s, "きょうはいいてんきですね");
+    let mut whole = fixed("京は良い天気ですね", &dict);
+    s.convert(
+        &dict,
+        &SimpleConnectionCost,
+        5,
+        Some(&store),
+        Some(&mut whole),
+    )
+    .unwrap();
+    assert_eq!(texts(&s), ["今日は", "良い", "天気ですね"]);
+    assert_eq!(s.clauses()[0].candidates[1], "京は");
+}
+
+#[test]
+fn test_resize_keeps_the_model_output_of_other_clauses() {
+    let dict = whole_dict();
+    let mut s = Session::new();
+    feed_str(&mut s, "きょうはいいてんきですね");
+    let mut whole = fixed("京は良い天気ですね", &dict);
+    s.convert(&dict, &SimpleConnectionCost, 5, None, Some(&mut whole))
+        .unwrap();
+    // きょうは → きょう。後ろは区切り直されるが、モデルの語の切れ目に合う文節はモデルの出力のまま
+    s.resize(-1, &dict, &SimpleConnectionCost, 5, None).unwrap();
+    assert_eq!(texts(&s), ["京", "は", "良い", "天気ですね"]);
+}
+
+#[test]
+fn test_commit_prefix_keeps_the_model_output_for_the_rest() {
+    let dict = whole_dict();
+    let mut s = Session::new();
+    feed_str(&mut s, "きょうはいいてんきですね");
+    let mut whole = fixed("京は良い天気ですね", &dict);
+    s.convert(&dict, &SimpleConnectionCost, 5, None, Some(&mut whole))
+        .unwrap();
+    assert_eq!(s.commit_prefix(None), "京は");
+    assert_eq!(texts(&s), ["良い", "天気ですね"]);
+    // 残りを区切り直しても、モデルの出力が先頭に来る
+    s.set_focus(1).unwrap();
+    s.resize(-1, &dict, &SimpleConnectionCost, 5, None).unwrap();
+    assert_eq!(texts(&s), ["良い", "天気です", "ね"]);
+}
+
+#[test]
+fn test_revert_forgets_the_model_output() {
+    let dict = whole_dict();
+    let mut s = Session::new();
+    feed_str(&mut s, "きょうは");
+    let mut whole = fixed("京は", &dict);
+    s.convert(&dict, &SimpleConnectionCost, 5, None, Some(&mut whole))
+        .unwrap();
+    s.revert().unwrap();
+    s.convert(&dict, &SimpleConnectionCost, 5, None, None)
+        .unwrap();
+    assert_eq!(texts(&s), ["今日は"]);
+}
+
+#[test]
+fn test_left_context_follows_commits() {
+    let dict = whole_dict();
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut s = Session::new();
+    {
+        let mut whole = |left: &str, kana: &str| {
+            seen.push((left.to_string(), kana.to_string()));
+            None
+        };
+        feed_str(&mut s, "きょうは");
+        s.convert(&dict, &SimpleConnectionCost, 5, None, Some(&mut whole))
+            .unwrap();
+        assert_eq!(s.commit(None), "今日は");
+        feed_str(&mut s, "いいてんき");
+        s.convert(&dict, &SimpleConnectionCost, 5, None, Some(&mut whole))
+            .unwrap();
+        // 途中までの確定も左文脈に入る
+        assert_eq!(s.commit_prefix(None), "いい");
+    }
+    assert_eq!(
+        seen,
+        [
+            (String::new(), "きょうは".to_string()),
+            ("今日は".to_string(), "いいてんき".to_string())
+        ]
+    );
+    assert_eq!(s.left_context(), "今日はいい");
+
+    s.set_left_context("あしたは");
+    assert_eq!(s.left_context(), "あしたは");
+    s.reset();
+    assert_eq!(s.left_context(), "");
+
+    // 長い文字列は末尾だけ覚える
+    s.set_left_context(&"あ".repeat(100));
+    assert_eq!(s.left_context().chars().count(), 64);
+    feed_str(&mut s, "ne");
+    assert_eq!(s.commit(None), "ね");
+    assert_eq!(s.left_context().chars().count(), 64);
+    assert!(s.left_context().ends_with("あね"));
+}
+
+#[test]
+fn test_alpha_conversion_does_not_ask_the_model() {
+    let dict = whole_dict();
+    let mut asked = false;
+    let mut s = Session::new();
+    feed_str(&mut s, "ABC");
+    {
+        let mut whole = |_: &str, _: &str| {
+            asked = true;
+            None
+        };
+        s.convert(&dict, &SimpleConnectionCost, 5, None, Some(&mut whole))
+            .unwrap();
+    }
+    assert!(!asked);
 }

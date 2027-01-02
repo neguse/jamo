@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use jamo_core::bindict::BinDict;
 use jamo_core::ipadic::IpaDict;
+use jamo_core::neural::Converter;
 use jamo_core::session::Session;
 
 mod bench;
@@ -17,12 +18,14 @@ mod serve;
 const COMMANDS: &[(&str, &[&str])] = &[
     (
         "convert",
-        &["convert [--dict DIR] [<text>...]  かな漢字変換 (<text> を省くと標準入力を 1 行ずつ)"],
+        &[
+            "convert [--dict DIR] [--model FILE [--context TEXT]] [<text>...]  かな漢字変換 (<text> を省くと標準入力を 1 行ずつ)",
+        ],
     ),
     (
         "candidates",
         &[
-            "candidates [--dict DIR] [-n N] <input>...  変換の文節と候補を JSON で (入力はローマ字かかな)",
+            "candidates [--dict DIR] [--model FILE [--context TEXT]] [-n N] <input>...  変換の文節と候補を JSON で (入力はローマ字かかな)",
         ],
     ),
     (
@@ -152,6 +155,38 @@ fn parse_dict_arg(args: &[String]) -> (Option<String>, Vec<String>) {
     (dict_path, rest)
 }
 
+/// 引数から `flag VALUE` を抜き出す。残りの引数も返す
+fn take_value(args: Vec<String>, flag: &str) -> (Option<String>, Vec<String>) {
+    let mut value = None;
+    let mut rest = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == flag {
+            match args.next() {
+                Some(v) => value = Some(v),
+                None => rest.push(arg),
+            }
+        } else {
+            rest.push(arg);
+        }
+    }
+    (value, rest)
+}
+
+/// `--model FILE` と `--context TEXT` を抜き出して、変換モデルを開く。
+/// 返す値は (モデル、左文脈、残りの引数)
+fn parse_model_args(args: Vec<String>) -> (Option<Converter>, String, Vec<String>) {
+    let (path, rest) = take_value(args, "--model");
+    let (context, rest) = take_value(rest, "--context");
+    let converter = path.map(|path| {
+        Converter::open(Path::new(&path)).unwrap_or_else(|e| {
+            eprintln!("Error: {path}: {e}");
+            std::process::exit(1);
+        })
+    });
+    (converter, context.unwrap_or_default(), rest)
+}
+
 /// 辞書ソースディレクトリをロードする (id.def があれば mozc、なければ IPAdic CSV)
 fn load_source_dir(dir: &Path) -> IpaDict {
     let loaded = if dir.join("id.def").exists() {
@@ -262,16 +297,27 @@ fn find_dict(dict_path: Option<&str>) -> BinDict {
 /// 引数の文字列を順に変換して 1 行ずつ出す。引数が無く標準入力がパイプやファイルなら、
 /// 標準入力を 1 行ずつ変換する (空行は空行のまま)
 fn cmd_convert(args: &[String]) {
-    let (dict_path, texts) = parse_dict_arg(args);
+    let (dict_path, rest) = parse_dict_arg(args);
+    let (mut converter, context, texts) = parse_model_args(rest);
     let from_stdin = texts.is_empty();
     if from_stdin && std::io::stdin().is_terminal() {
         exit_with_usage("convert");
     }
 
     let dict = load_dict(dict_path.as_deref());
-    let convert = |input: &str| {
-        let result = jamo_core::convert_with_conn(input, dict.as_ref(), dict.as_ref());
-        let text: String = result.segments.iter().map(|s| s.surface.as_str()).collect();
+    // モデルがあればその出力、使えなければ変換の最良の結果
+    let mut convert = |input: &str| {
+        let by_model = converter
+            .as_mut()
+            .and_then(|c| c.convert(&context, input, dict.as_ref(), dict.as_ref()));
+        let text = match by_model {
+            Some(aligned) => aligned.text().to_string(),
+            None => jamo_core::convert_with_conn(input, dict.as_ref(), dict.as_ref())
+                .segments
+                .iter()
+                .map(|s| s.surface.as_str())
+                .collect(),
+        };
         println!("{text}");
     };
     if !from_stdin {
@@ -291,9 +337,11 @@ fn cmd_convert(args: &[String]) {
 
 /// 入力ごとに、IME のセッションで変換したときの文節と候補を 1 行の JSON で出す。
 /// 入力はキーを打つのと同じくセッションに 1 文字ずつ入れる (ローマ字はかなになり、かなはそのまま)。
-/// 候補の並びはセッションの変換と同じ (学習は使わない)
+/// 候補の並びはセッションの変換と同じ (学習は使わない)。
+/// `--model` を付けると、モデルの出力が各文節の候補の先頭に来る (`--context` は左文脈)
 fn cmd_candidates(args: &[String]) {
     let (dict_path, rest) = parse_dict_arg(args);
+    let (mut converter, context, rest) = parse_model_args(rest);
     let mut n = 9;
     let mut inputs = Vec::new();
     let mut i = 0;
@@ -313,12 +361,18 @@ fn cmd_candidates(args: &[String]) {
     let dict = load_dict(dict_path.as_deref());
     for input in &inputs {
         let mut session = Session::new();
+        session.set_left_context(&context);
         for ch in input.chars() {
             // Input 状態の feed は失敗しない
             let _ = session.feed(ch);
         }
+        let mut whole = |left: &str, kana: &str| {
+            converter
+                .as_mut()
+                .and_then(|c| c.convert(left, kana, dict.as_ref(), dict.as_ref()))
+        };
         let clauses: Vec<serde_json::Value> =
-            match session.convert(dict.as_ref(), dict.as_ref(), n, None) {
+            match session.convert(dict.as_ref(), dict.as_ref(), n, None, Some(&mut whole)) {
                 Ok(()) => session
                     .clauses()
                     .iter()

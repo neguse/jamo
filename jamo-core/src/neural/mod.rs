@@ -8,6 +8,7 @@
 //! 内積で、4 行ずつ 32 列ごとに交互に並べた重みを順に読む。プロンプトは層ごとにまとめて通し、
 //! 生成は 1 文字ずつ進める。
 
+mod align;
 mod build;
 #[cfg(all(target_arch = "arm", feature = "neon"))]
 mod kernel_arm;
@@ -17,12 +18,13 @@ mod format;
 /// cbindgen:ignore
 mod kernel;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 
+pub use align::{Aligned, align};
 pub use build::{BuildInput, build};
 use format::{Layout, MARKS, Mat, SPECIALS, invalid, read_f32, read_u32};
 pub use format::{Shape, VERSION};
@@ -31,7 +33,10 @@ use kernel::{
     layernorm, quantize,
 };
 
+use crate::dict::Dictionary;
+use crate::kana;
 use crate::storage::Storage;
+use crate::viterbi::ConnectionCost;
 
 /// 生成の終わりを表すトークン
 const EOS: u16 = 1;
@@ -570,6 +575,99 @@ impl Model {
     }
 }
 
+/// 変換結果が読みより何文字まで長くなりうるとみるか (生成を止める位置)
+const MARGIN: usize = 8;
+
+/// モデルと作業領域。かなを受け取り、モデルの出力を読みに位置合わせして返す
+pub struct Converter {
+    model: Model,
+    work: Work,
+}
+
+impl Converter {
+    pub fn new(model: Model) -> Self {
+        let work = Work::new(&model);
+        Converter { model, work }
+    }
+
+    /// モデルファイルを開く
+    pub fn open(path: &Path) -> io::Result<Self> {
+        Model::open(path).map(Self::new)
+    }
+
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
+
+    /// かな `kana` を左文脈 `left` の続きとして変換し、読みに位置合わせして返す。
+    ///
+    /// モデルを使わないときは None。
+    /// 左文脈が無く文節が 1 つだけの読み (手がかりの無い 1 語は、辞書の順のほうが当たる。モデルは文で学習している) と、モデルの出力を使えないとき (読みが長くて位置に収まらない、出力が終わらない、文字表に無い文字を書いた、読みの一部を書き落とした)。
+    pub fn convert(
+        &mut self,
+        left: &str,
+        kana: &str,
+        dict: &dyn Dictionary,
+        conn: &dyn ConnectionCost,
+    ) -> Option<Aligned> {
+        let (prompt, max_new) = self.prompt(left, kana, dict, conn)?;
+        let mut generation = self.model.begin(&mut self.work, &prompt, max_new).ok()?;
+        let ids: Vec<u16> = generation.by_ref().collect();
+        if !generation.finished() || ids.iter().any(|&t| (t as usize) < SPECIALS) {
+            return None;
+        }
+        align(kana, &self.model.text(&ids), dict, conn)
+    }
+
+    /// モデルに渡すプロンプトと、出力の個数の上限。モデルを使わない読みには None。
+    ///
+    /// プロンプトは学習のときと同じ形にする (読みはカタカナ、候補は変換の文節ごとの上位を重複なしで)
+    fn prompt(
+        &self,
+        left: &str,
+        kana: &str,
+        dict: &dyn Dictionary,
+        conn: &dyn ConnectionCost,
+    ) -> Option<(Prompt, usize)> {
+        let s = self.model.shape();
+        let reading = kana::to_katakana(kana);
+        let m = reading.chars().count();
+        let max_new = m + MARGIN;
+        // `<ctx> 左文脈 <in> 読み <out>` と出力が位置に収まるだけの左文脈を渡す
+        let room = s.max_len.checked_sub(m + max_new + 4)?.min(s.ctx_chars);
+        let skip = left.chars().count().saturating_sub(room);
+        let left = left
+            .char_indices()
+            .nth(skip)
+            .map_or("", |(at, _)| &left[at..]);
+
+        let base = crate::convert_nbest(kana, dict, conn, s.ranks);
+        if left.is_empty() && base.clauses.len() < 2 {
+            return None;
+        }
+        let candidates: Vec<Vec<&str>> = base
+            .clauses
+            .iter()
+            .map(|c| {
+                let mut top: Vec<&str> = Vec::with_capacity(s.ranks);
+                for candidate in &c.candidates {
+                    if top.len() < s.ranks && !top.contains(&candidate.as_str()) {
+                        top.push(candidate);
+                    }
+                }
+                top
+            })
+            .collect();
+        let clauses: Vec<(usize, &[&str])> = base
+            .clauses
+            .iter()
+            .zip(&candidates)
+            .map(|(c, top)| (c.yomi.chars().count(), top.as_slice()))
+            .collect();
+        Some((self.model.prompt(left, &reading, &clauses), max_new))
+    }
+}
+
 /// 進行中の生成。トークンを 1 つずつ出す
 pub struct Generation<'a> {
     model: &'a Model,
@@ -580,6 +678,13 @@ pub struct Generation<'a> {
     next: u16,
     /// あと何個まで出すか
     left: usize,
+}
+
+impl Generation<'_> {
+    /// `<eos>` まで出し終えたか (個数や位置の上限で止まったときは false)
+    pub fn finished(&self) -> bool {
+        self.next == EOS
+    }
 }
 
 impl Iterator for Generation<'_> {

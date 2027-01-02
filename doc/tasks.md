@@ -489,6 +489,8 @@ jamo が省メモリ・高速で精度同等以上であること。結果は do
 - 学習済みの重みは配らない。学習データ (CC BY-SA 4.0、ODC-BY) の条件が重みの配布に及ぶかが決着していないので、作り方だけを置く
 - 推論は jamo-core に Rust で持つ。出力が CPU やコンパイラで変わらないよう、浮動小数の演算の順序を決め、exp と GELU を四則演算だけで計算する
 - モデルファイルは 8 bit の重みを推論で読む並びのまま持ち、mmap で開く。モデルファイルが無ければ、変換は今までどおり動く
+- モデルの出力は、文節分けごと採用する。出力を辞書で読みに位置合わせし、変換と同じ規則で文節に分け、各文節の第 1 候補にする
+- 左文脈が無く 1 文節だけの読みと、使えない出力 (終わらない、文字表に無い文字、読みの書き落とし) には、モデルを使わない
 
 | # | タスク | 成果物 |
 |---|--------|--------|
@@ -497,7 +499,8 @@ jamo が省メモリ・高速で精度同等以上であること。結果は do
 | T222 ✓ | jamo-core の 8 bit 推論とモデルファイル | `jamo-core/src/neural/`、`jamo model build / info / run` |
 | T223 ✓ | 32 bit ARM (NEON) 向けの内積 | `jamo-core/src/neural/kernel_arm.rs`、cargo の `neon` feature、CI の `arm` ジョブ |
 | T226 | 32 bit ARM の残りの f32 の計算 | 8 bit への丸め、GELU、正規化、行列積の後の倍率と bias。Cortex-A7 向けビルドの命令数を `infer_neon.c` 並みにする |
-| T224 | 変換への組み込み | モデルの出力を各文節の第 1 候補にする (Session、C API、`jamo convert`) |
+| T224 ✓ | 変換への組み込み | モデルの出力を各文節の第 1 候補にする。`neural::align` (出力の読みへの位置合わせ)、`neural::Converter`、`Session::convert` と左文脈、C API の `jamo_engine_load_model` / `jamo_session_set_left_context`、`jamo convert / candidates --model`、`scripts/neural/bench_session.py` |
+| T227 | 学習は、変換が出した第 1 候補をそのまま確定したときは記録しない | モデルの出力をそのまま確定した読みが、次から左文脈によらず同じ表層になるのを防ぐ |
 | T225 | fcitx5 からモデルを使う | 辞書と同じ場所のモデルファイルを読む |
 
 ## Iter 9: 省メモリ辞書 (ゼロコピー v3) — T141-T149 完了 (2026-10-01)
