@@ -69,6 +69,9 @@ pub struct SessionClause {
     pub candidates: Vec<String>,
     /// 選択中の候補インデックス
     pub selected: usize,
+    /// 先頭の候補が、変換が自分で出したものか。
+    /// 学習済みの表層を先頭に置いたときと、文字種の変換の結果は false
+    pub suggested: bool,
 }
 
 impl SessionClause {
@@ -278,6 +281,7 @@ impl Session {
             yomi: self.kana.clone(),
             candidates,
             selected: 0,
+            suggested: false,
         }];
         self.focus = 0;
     }
@@ -516,7 +520,8 @@ impl Session {
                     put_first(surface);
                 }
                 start = end;
-                if let Some(learned) = learning.and_then(|l| l.get(&context, &c.yomi)) {
+                let learned = learning.and_then(|l| l.get(&context, &c.yomi));
+                if let Some(learned) = learned {
                     put_first(learned);
                 }
                 context = candidates.first().cloned().unwrap_or_default();
@@ -524,6 +529,7 @@ impl Session {
                     yomi: c.yomi,
                     candidates,
                     selected: 0,
+                    suggested: learned.is_none(),
                 }
             })
             .collect();
@@ -571,7 +577,7 @@ impl Session {
 
     /// 確定。確定文字列を返してセッションを初期状態に戻す。
     /// Input 中はかな (+未確定ローマ字の flush 分) を確定する。
-    /// `learning` を渡すと変換中の各文節の (読み→確定表層) が記録される。
+    /// `learning` を渡すと、変換中の文節のうち利用者が選んだもの (読み→確定表層) が記録される。
     pub fn commit(&mut self, learning: Option<&mut LearningStore>) -> String {
         let text = if self.state() == SessionState::Converting {
             // 英字変換 (打鍵に戻しただけ) は学習しない
@@ -626,10 +632,14 @@ impl Session {
         text
     }
 
+    /// 利用者が選んだ文節を記録する。
+    /// 変換が出した先頭の候補をそのまま確定した文節は、利用者が何も教えていないので記録しない (記録すると、次からは文脈が違っても同じ表層が先頭に出る)。
     fn record_clauses(store: &mut LearningStore, context: &str, clauses: &[SessionClause]) {
         let mut context = context;
         for clause in clauses {
-            store.record(context, &clause.yomi, clause.text());
+            if clause.selected != 0 || !clause.suggested {
+                store.record(context, &clause.yomi, clause.text());
+            }
             context = clause.text();
         }
     }

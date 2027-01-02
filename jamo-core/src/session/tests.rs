@@ -518,7 +518,8 @@ fn test_commit_records_previous_clause_as_context() {
     s.select(1, alt).unwrap();
     s.commit(Some(&mut store));
     assert_eq!(store.get("今日は", "てん"), Some("てん"));
-    assert_eq!(store.get("", "きょうは"), Some("今日は"));
+    // 選び直していない文節は記録しない
+    assert_eq!(store.len(), 1);
 
     // 同じ文脈で再変換すると学習が効く
     let mut s2 = Session::new();
@@ -541,14 +542,21 @@ fn test_commit_prefix_commits_up_to_focus_and_keeps_rest() {
     assert_eq!(s.preedit(), "天木");
     assert_eq!(s.focus(), 0);
     assert_eq!(s.focused_range(), (0, 1));
-    assert_eq!(store.get("", "きょうは"), Some("今日は"));
+    assert!(store.is_empty());
 
     // 残りの確定は、部分確定した文節を文脈として記録する
+    let alt = s.clauses()[0]
+        .candidates
+        .iter()
+        .position(|c| c == "てん")
+        .unwrap();
+    s.select(0, alt).unwrap();
     s.set_focus(1).unwrap();
-    assert_eq!(s.commit_prefix(Some(&mut store)), "天木");
+    assert_eq!(s.commit_prefix(Some(&mut store)), "てん木");
     assert_eq!(s.state(), SessionState::Input);
     assert_eq!(s.preedit(), "");
-    assert_eq!(store.get("今日は", "てん"), Some("天"));
+    assert_eq!(store.get("今日は", "てん"), Some("てん"));
+    assert_eq!(store.len(), 1);
 }
 
 #[test]
@@ -914,4 +922,110 @@ fn test_alpha_conversion_does_not_ask_the_model() {
             .unwrap();
     }
     assert!(!asked);
+}
+
+// --- 学習が記録するもの ---
+
+#[test]
+fn test_accepting_the_first_candidate_is_not_learned() {
+    let mut store = LearningStore::new(16);
+    let (mut s, _dict) = converting_session("kyouha");
+    assert_eq!(s.commit(Some(&mut store)), "今日は");
+    assert!(store.is_empty());
+}
+
+#[test]
+fn test_going_back_to_the_first_candidate_is_not_learned() {
+    let mut store = LearningStore::new(16);
+    let (mut s, _dict) = converting_session("kyouha");
+    s.select(0, 1).unwrap();
+    s.select(0, 0).unwrap();
+    s.commit(Some(&mut store));
+    assert!(store.is_empty());
+}
+
+#[test]
+fn test_accepting_a_learned_candidate_keeps_it_newest() {
+    let dict = HashMapDict::test_dict();
+    let mut store = LearningStore::new(2);
+    store.record("", "きょうは", "京は");
+    store.record("", "てんき", "転機");
+    let mut s = Session::new();
+    feed_str(&mut s, "kyouha");
+    s.convert(&dict, &SimpleConnectionCost, 5, Some(&store), None)
+        .unwrap();
+    assert_eq!(s.commit(Some(&mut store)), "京は");
+    // 使った学習は新しくなり、容量を超えたときに先に消えるのは使っていないほう
+    store.record("", "あめ", "飴");
+    assert_eq!(store.get("", "きょうは"), Some("京は"));
+    assert_eq!(store.get("", "てんき"), None);
+}
+
+#[test]
+fn test_choosing_the_suggestion_over_a_learned_candidate_is_learned() {
+    let dict = HashMapDict::test_dict();
+    let mut store = LearningStore::new(16);
+    store.record("", "きょうは", "京は");
+    let mut s = Session::new();
+    feed_str(&mut s, "kyouha");
+    s.convert(&dict, &SimpleConnectionCost, 5, Some(&store), None)
+        .unwrap();
+    assert_eq!(s.clauses()[0].candidates[..2], ["京は", "今日は"]);
+    s.select(0, 1).unwrap();
+    s.commit(Some(&mut store));
+    assert_eq!(store.get("", "きょうは"), Some("今日は"));
+}
+
+#[test]
+fn test_accepting_the_model_output_is_not_learned() {
+    let dict = whole_dict();
+    let mut store = LearningStore::new(16);
+    let mut s = Session::new();
+    feed_str(&mut s, "きょうはいいてんきですね");
+    let mut whole = fixed("京は良い天気ですね", &dict);
+    s.convert(
+        &dict,
+        &SimpleConnectionCost,
+        5,
+        Some(&store),
+        Some(&mut whole),
+    )
+    .unwrap();
+    assert_eq!(s.commit(Some(&mut store)), "京は良い天気ですね");
+    assert!(store.is_empty());
+
+    // 次に同じ読みでモデルが別の出力をすれば、それが先頭に来る
+    feed_str(&mut s, "きょうはいいてんきですね");
+    let mut whole = fixed("今日はいい天気ですね", &dict);
+    s.convert(
+        &dict,
+        &SimpleConnectionCost,
+        5,
+        Some(&store),
+        Some(&mut whole),
+    )
+    .unwrap();
+    assert_eq!(s.preedit(), "今日はいい天気ですね");
+}
+
+#[test]
+fn test_choosing_over_the_model_output_is_learned() {
+    let dict = whole_dict();
+    let mut store = LearningStore::new(16);
+    let mut s = Session::new();
+    feed_str(&mut s, "きょうはいいてんきですね");
+    let mut whole = fixed("京は良い天気ですね", &dict);
+    s.convert(
+        &dict,
+        &SimpleConnectionCost,
+        5,
+        Some(&store),
+        Some(&mut whole),
+    )
+    .unwrap();
+    assert_eq!(s.clauses()[0].candidates[..2], ["京は", "今日は"]);
+    s.select(0, 1).unwrap();
+    s.commit(Some(&mut store));
+    assert_eq!(store.get("", "きょうは"), Some("今日は"));
+    assert_eq!(store.len(), 1);
 }
