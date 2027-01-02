@@ -895,7 +895,13 @@ fn test_left_context_follows_commits() {
 
     s.set_left_context("あしたは");
     assert_eq!(s.left_context(), "あしたは");
+    // 変換中の残り (てんき) を捨てても、カーソルの前は変わらない
+    assert_eq!(s.state(), SessionState::Converting);
     s.reset();
+    assert_eq!(s.state(), SessionState::Input);
+    assert_eq!(s.left_context(), "あしたは");
+    // カーソルの前が分からなくなったホストは、空にする
+    s.set_left_context("");
     assert_eq!(s.left_context(), "");
 
     // 長い文字列は末尾だけ覚える

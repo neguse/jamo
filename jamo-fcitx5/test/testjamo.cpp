@@ -1,6 +1,9 @@
 // testfrontend で fcitx5 を起動し、キー列 → 確定文字列を検証する E2E テスト
+#include <jamo.h>
+
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <fcitx-utils/eventdispatcher.h>
 #include <fcitx-utils/key.h>
@@ -90,6 +93,136 @@ void runWithoutDict(Instance *instance, const std::string &message) {
     h.frontend->call<ITestFrontend::destroyInputContext>(h.uuid);
 }
 
+// 変換モデルを開けないときは、切り替えたときに補助テキストで知らせ、変換はモデルなしで動く
+void runWithBadModel(Instance *instance, const std::string &message) {
+    Harness h = start(instance);
+    auto aux = [&h] { return h.ic()->inputPanel().auxUp().toString(); };
+    FCITX_ASSERT(aux() == message) << aux();
+    h.expect("今日はいい天気ですね");
+    h.type("kyouhaiitenkidesune");
+    // 打ち始めたら消える
+    FCITX_ASSERT(aux().empty()) << aux();
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
+    h.frontend->call<ITestFrontend::destroyInputContext>(h.uuid);
+}
+
+// 左文脈で変換結果が変わる読み。変換モデルが左文脈を受け取っているかを、これで見分ける
+struct Scenario {
+    std::string before;  // 先に打つローマ字
+    std::string reading; // 続けて打つローマ字
+    std::string left;    // before を変換した結果
+    std::string with;    // left を左文脈にして reading を変換した結果
+    std::string without; // 左文脈なしで reading を変換した結果
+};
+
+// アドオンを通さずに、左文脈 left でローマ字を変換した結果
+std::string converted(jamo_engine_t *engine, const std::string &left,
+                      const std::string &romaji) {
+    jamo_session_t *session = jamo_session_new(engine);
+    jamo_session_set_left_context(session, left.c_str());
+    for (char c : romaji) {
+        jamo_session_feed(session, static_cast<uint32_t>(c));
+    }
+    jamo_session_convert(session, 45);
+    const char *preedit = jamo_session_preedit(session);
+    std::string out = preedit ? preedit : "";
+    jamo_session_free(session);
+    return out;
+}
+
+// このモデルで使える Scenario を探す。どの読みも左文脈で結果が変わらなければ無い
+std::optional<Scenario> findScenario(const std::string &dict,
+                                     const std::string &model) {
+    jamo_engine_t *engine = jamo_engine_open(dict.c_str());
+    FCITX_ASSERT(engine);
+    FCITX_ASSERT(jamo_engine_load_model(engine, model.c_str()) == JAMO_OK);
+    std::optional<Scenario> found;
+    for (auto [before, reading] :
+         {std::pair{"o-kesutorano", "kouen"}, std::pair{"okasino", "ame"},
+          std::pair{"netuga", "atui"}}) {
+        Scenario sc{before, reading, converted(engine, "", before), "", ""};
+        sc.with = converted(engine, sc.left, reading);
+        sc.without = converted(engine, "", reading);
+        if (sc.with != sc.without) {
+            found = sc;
+            break;
+        }
+    }
+    jamo_engine_free(engine);
+    return found;
+}
+
+// 変換モデルに渡る左文脈を確かめる
+void runWithModel(Instance *instance, const Scenario &sc) {
+    Harness h = start(instance);
+    auto preedit = [&h] {
+        return h.ic()->inputPanel().clientPreedit().toString();
+    };
+    // before を変換して確定する (左文脈が空のときに呼ぶ)
+    auto commitBefore = [&] {
+        h.expect(sc.left);
+        h.type(sc.before);
+        FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+        FCITX_ASSERT(preedit() == sc.left) << preedit();
+        FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
+    };
+    // reading を変換した結果を確かめて、入力を捨てる
+    auto convertsTo = [&](const std::string &expected) {
+        h.type(sc.reading);
+        FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+        FCITX_ASSERT(preedit() == expected) << preedit() << " / " << expected;
+        FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+        FCITX_ASSERT(h.key(Key(FcitxKey_Escape)));
+        FCITX_ASSERT(preedit().empty());
+    };
+
+    // カーソルの前の文字列を教えないアプリでは、確定してきた文字列が左文脈になる
+    commitBefore();
+    convertsTo(sc.with);
+    // 入力を捨てても、修飾キーを押しても、左文脈は残る。
+    // 左 Shift は fcitx5 が入力メソッドの切り替えに使い、アドオンまで来ないので、右で確かめる
+    convertsTo(sc.with);
+    FCITX_ASSERT(!h.key(Key(FcitxKey_Shift_R)));
+    convertsTo(sc.with);
+    // アプリへ渡したキー (カーソル移動など) のあとは、左文脈なし
+    FCITX_ASSERT(!h.key(Key(FcitxKey_Left)));
+    convertsTo(sc.without);
+    // アプリが入力のやり直しを求めたあとも、左文脈なし
+    commitBefore();
+    h.ic()->reset();
+    convertsTo(sc.without);
+    // 入力メソッドを切り替えて戻ったあとも、左文脈なし
+    commitBefore();
+    FCITX_ASSERT(h.key(Key("Control+space")));
+    FCITX_ASSERT(h.key(Key("Control+space")));
+    FCITX_ASSERT(instance->inputMethod(h.ic()) == "jamo");
+    convertsTo(sc.without);
+
+    // カーソルの前の文字列を教えるアプリでは、それが左文脈になる
+    h.ic()->setCapabilityFlags(CapabilityFlags{
+        CapabilityFlag::Preedit, CapabilityFlag::SurroundingText});
+    auto surround = [&h](const std::string &text, size_t cursor,
+                         size_t anchor) {
+        h.ic()->surroundingText().setText(text, cursor, anchor);
+        h.ic()->updateSurroundingText();
+    };
+    const size_t at = utf8::length(sc.left);
+    surround(sc.left + "あとの文", at, at);
+    convertsTo(sc.with);
+    // 選択範囲は打った文字で置き換わるので、左文脈はその前まで
+    surround(sc.left, at, 0);
+    convertsTo(sc.without);
+    surround(sc.left, 0, at);
+    convertsTo(sc.without);
+    // アプリがカーソルの前に何も無いと言えば、確定してきた文字列があっても左文脈なし
+    surround("", 0, 0);
+    commitBefore();
+    convertsTo(sc.without);
+
+    h.frontend->call<ITestFrontend::destroyInputContext>(h.uuid);
+}
+
 void run(Instance *instance) {
     Harness h = start(instance);
     auto *frontend = h.frontend;
@@ -110,6 +243,17 @@ void run(Instance *instance) {
     h.type("kyouhaiitenkidesune");
     FCITX_ASSERT(h.key(Key(FcitxKey_space)));
     FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
+
+    // カーソルの前の文字列を教えるアプリでも、変換モデルが無ければ変換は同じ
+    h.ic()->setCapabilityFlags(CapabilityFlags{
+        CapabilityFlag::Preedit, CapabilityFlag::SurroundingText});
+    h.ic()->surroundingText().setText("昨日は雨。明日は晴れ。", 5, 5);
+    h.ic()->updateSurroundingText();
+    h.expect("今日はいい天気ですね");
+    h.type("kyouhaiitenkidesune");
+    FCITX_ASSERT(h.key(Key(FcitxKey_space)));
+    FCITX_ASSERT(h.key(Key(FcitxKey_Return)));
+    h.ic()->setCapabilityFlags(CapabilityFlag::Preedit);
 
     // Escape で入力を破棄し、次の Enter はアプリへ通す
     h.type("abc");
@@ -431,11 +575,18 @@ void run(Instance *instance) {
 
 } // namespace
 
-// 引数 --no-dict を付けると辞書が無いときの、--bad-dict を付けると辞書が
-// 読めないときの動きを確かめる
+// 引数 --no-dict を付けると辞書が無いときの、--bad-dict を付けると辞書が読めないときの、--bad-model を付けると変換モデルが読めないときの、--model を付けると変換モデルを使うときの動きを確かめる
 int main(int argc, char **argv0) {
     const std::string mode = argc > 1 ? argv0[1] : "";
     std::string dictError;
+    std::string modelError;
+    std::optional<Scenario> scenario;
+    // 辞書は test/ の下のリンクから開く。
+    // 変換モデルは辞書と同じ場所から探すので、開発中の辞書の隣に置いたモデルを拾わない
+    const std::string dict = TESTING_BINARY_DIR "/test/e2e.dict";
+    const std::string model = TESTING_BINARY_DIR "/test/e2e.model";
+    std::filesystem::remove(dict);
+    std::filesystem::remove(model);
     if (mode == "--no-dict") {
         setenv("JAMO_DICT", TESTING_BINARY_DIR "/test/no-such.dict", 1);
         dictError = "Jamo: 辞書が見つかりません (" TESTING_BINARY_DIR
@@ -449,7 +600,23 @@ int main(int argc, char **argv0) {
         FCITX_INFO() << "Skipping: dictionary not found " << TESTING_DICT;
         return 77;
     } else {
-        setenv("JAMO_DICT", TESTING_DICT, 1);
+        std::filesystem::create_symlink(TESTING_DICT, dict);
+        setenv("JAMO_DICT", dict.c_str(), 1);
+        if (mode == "--bad-model") {
+            std::ofstream(model) << "not a model";
+            modelError = "Jamo: 変換モデルを開けません (" + model + ")";
+        } else if (mode == "--model") {
+            if (!std::filesystem::exists(TESTING_MODEL)) {
+                FCITX_INFO() << "Skipping: model not found " << TESTING_MODEL;
+                return 77;
+            }
+            std::filesystem::create_symlink(TESTING_MODEL, model);
+            if (!(scenario = findScenario(dict, model))) {
+                FCITX_INFO() << "Skipping: the left context does not change "
+                                "what this model makes of the test readings";
+                return 77;
+            }
+        }
     }
     // 学習データは実行ごとに空から始める
     std::filesystem::remove_all(TESTING_BINARY_DIR "/test/xdg");
@@ -463,9 +630,16 @@ int main(int argc, char **argv0) {
     Log::setLogRule("default=5,jamo=5");
     Instance instance(FCITX_ARRAY_SIZE(argv), argv);
     instance.addonManager().registerDefaultLoader(nullptr);
-    instance.eventDispatcher().schedule([&instance, &dictError]() {
-        dictError.empty() ? run(&instance)
-                          : runWithoutDict(&instance, dictError);
+    instance.eventDispatcher().schedule([&]() {
+        if (!dictError.empty()) {
+            runWithoutDict(&instance, dictError);
+        } else if (!modelError.empty()) {
+            runWithBadModel(&instance, modelError);
+        } else if (scenario) {
+            runWithModel(&instance, *scenario);
+        } else {
+            run(&instance);
+        }
         instance.exit();
     });
     instance.exec();

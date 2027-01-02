@@ -4,6 +4,7 @@
 // fcitx5 の入力メソッド切替 (keyboard-us ↔ jamo) に任せる。
 #include <jamo.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -120,12 +121,16 @@ public:
     void commit();
     void clear();
     void selectCandidate(int index);
+    // Session は確定してきた文字列を変換モデルの左文脈として覚えている。
+    // それがカーソルの前の文字列でなくなったときに呼ぶ
+    void forgetLeftContext() { jamo_session_set_left_context(session_, ""); }
 
 private:
     bool composing() { return !str(jamo_session_preedit(session_)).empty(); }
     bool converting() const {
         return jamo_session_state(session_) == JAMO_STATE_CONVERTING;
     }
+    bool handleKey(const Key &key);
     bool handleTransform(const Key &key);
     bool handleInput(const Key &key);
     bool handleConverting(const Key &key);
@@ -133,6 +138,7 @@ private:
     void movePage(int delta);
     void commitString(const std::string &text);
     void update();
+    void syncLeftContext();
 
     JamoEngine *engine_;
     InputContext *ic_;
@@ -177,6 +183,11 @@ public:
                   InputContextEvent &event) override {
         if (!engine_) {
             showDictError(event.inputContext());
+        } else if (!modelError_.empty()) {
+            // 変換はモデルなしで動くので、知らせるのは切り替えたときだけ
+            auto *ic = event.inputContext();
+            ic->inputPanel().setAuxUp(Text(modelError_));
+            ic->updateUserInterface(UserInterfaceComponent::InputPanel);
         }
     }
     void keyEvent(const InputMethodEntry &, KeyEvent &event) override {
@@ -200,13 +211,18 @@ public:
         } else {
             state->commit();
         }
+        // 戻ってきたとき、カーソルの前が同じとは限らない
+        state->forgetLeftContext();
     }
     void reset(const InputMethodEntry &, InputContextEvent &event) override {
         if (!engine_) {
             clearPanel(event.inputContext());
             return;
         }
-        event.inputContext()->propertyFor(&factory_)->commit();
+        auto *state = event.inputContext()->propertyFor(&factory_);
+        state->commit();
+        // アプリが入力のやり直しを求めるのは、カーソルを動かしたときなど
+        state->forgetLeftContext();
     }
 
     jamo_engine_t *engine() const { return engine_; }
@@ -240,6 +256,19 @@ private:
         if (fs::exists(userDataPath())) {
             jamo_engine_load_user_data(engine_, userDataPath().c_str());
         }
+        // 変換モデルは、辞書と同じ場所にある同じ名前の .model (無ければ使わない)
+        auto model = dict;
+        model.replace_extension(".model");
+        if (!fs::exists(model)) {
+            return;
+        }
+        if (jamo_engine_load_model(engine_, model.c_str()) == JAMO_OK) {
+            JAMO_INFO() << "loaded model " << model;
+        } else {
+            JAMO_ERROR() << "failed to load model: " << model;
+            modelError_ =
+                "Jamo: 変換モデルを開けません (" + model.string() + ")";
+        }
     }
     // 辞書が無いと何を打っても素通しになるので、入力パネルの補助テキストで理由を出す
     void showDictError(InputContext *ic) {
@@ -263,6 +292,8 @@ private:
     jamo_engine_t *engine_ = nullptr;
     // 辞書を開けなかったときに出す文 (探した場所つき)
     std::string dictError_;
+    // 変換モデルのファイルがあるのに開けなかったときに出す文
+    std::string modelError_;
     std::chrono::steady_clock::time_point lastSave_;
     FactoryFor<JamoState> factory_{
         [this](InputContext &ic) { return new JamoState(this, &ic); }};
@@ -277,25 +308,36 @@ void JamoState::keyEvent(KeyEvent &event) {
         return;
     }
     const Key &key = event.key();
+    if (handleKey(key)) {
+        event.filterAndAccept();
+    } else if (!key.isModifier()) {
+        // アプリへ渡したキーは、カーソルを動かすか、文字を消すか、こちらの知らない文字を入れる
+        forgetLeftContext();
+    }
+}
+
+// キーを受け取ったら true。false ならアプリへ渡す
+bool JamoState::handleKey(const Key &key) {
     if (!composing()) {
-        if (uint32_t c = typedChar(key); startsComposition(c)) {
-            lastTransform_ = -1;
-            jamo_session_feed(session_, c);
-            update();
-            event.filterAndAccept();
+        uint32_t c = typedChar(key);
+        if (!startsComposition(c)) {
+            return false;
         }
-        return;
+        lastTransform_ = -1;
+        jamo_session_feed(session_, c);
+        update();
+        return true;
     }
     if (handleTransform(key)) {
-        event.filterAndAccept();
-        return;
+        return true;
     }
     const Key edit = editKey(key);
     if (converting() ? handleConverting(edit) : handleInput(edit)) {
         // 文字種変換の巡回は、ほかの操作を挟んだら最初から
         lastTransform_ = -1;
-        event.filterAndAccept();
+        return true;
     }
+    return false;
 }
 
 bool JamoState::handleTransform(const Key &key) {
@@ -335,6 +377,7 @@ bool JamoState::handleTransform(const Key &key) {
 bool JamoState::handleInput(const Key &key) {
     // Shift を押したままの Space も変換にする (空白として読みに入れない)
     if (isConvertKey(key) || isConvertKey(key, KeyState::Shift)) {
+        syncLeftContext();
         jamo_session_convert(session_, kNBest);
         listShown_ = false;
     } else if (key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter)) {
@@ -486,6 +529,24 @@ void JamoState::commit() {
 void JamoState::clear() {
     jamo_session_reset(session_);
     update();
+}
+
+// アプリがカーソルの前の文字列を教えてくれるときは、それを変換モデルの左文脈にする。
+// 教えてくれないアプリでは、Session が覚えている、確定してきた文字列が左文脈になる
+void JamoState::syncLeftContext() {
+    if (!ic_->capabilityFlags().test(CapabilityFlag::SurroundingText)) {
+        return;
+    }
+    const auto &surrounding = ic_->surroundingText();
+    if (!surrounding.isValid()) {
+        return;
+    }
+    // 選択範囲は打った文字で置き換わるので、その前まで
+    const std::string &text = surrounding.text();
+    auto end = utf8::nextNChar(
+        text.begin(), std::min(surrounding.cursor(), surrounding.anchor()));
+    jamo_session_set_left_context(session_,
+                                  std::string(text.begin(), end).c_str());
 }
 
 void JamoState::commitString(const std::string &text) {
