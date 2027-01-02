@@ -52,8 +52,8 @@ impl BinDict {
         Self::new(Storage::Owned(data))
     }
 
-    /// ファイルを mmap して開く。変換時に触れたページだけが物理メモリに載る
-    /// (mmap がない WASM ではファイルを読み込む)
+    /// ファイルを mmap して開く。
+    /// 変換時に触れたページだけが物理メモリに載る (mmap がない WASM ではファイルを読み込む)
     pub fn open(path: &Path) -> io::Result<Self> {
         let data = Storage::map(path)?;
         // 辞書引きはランダムアクセスなので、触れたページだけを載せる

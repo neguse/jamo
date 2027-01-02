@@ -11,8 +11,7 @@ const WEIGHTS_HEADER: usize = 40;
 
 /// モデルファイルの材料
 pub struct BuildInput<'a> {
-    /// `export.py` の `model.bin` の中身: i32 × 10 のヘッダ (印、文字表の大きさ、d、層数、head 数、
-    /// 中間層の倍率、位置の数、候補の順位数、n-gram 表の行数と幅) と、f32 のテンソル
+    /// `export.py` の `model.bin` の中身: i32 × 10 のヘッダ (印、文字表の大きさ、d、層数、head 数、中間層の倍率、位置の数、候補の順位数、n-gram 表の行数と幅) と、f32 のテンソル
     pub weights: &'a [u8],
     /// 文字表。先頭 6 つは特殊トークンの名前、あとは 1 文字ずつ
     pub vocab: &'a [String],
