@@ -2,7 +2,7 @@
 //!
 //! 浮動小数の演算の順序は、ここに書いた式のとおりにする (`kernel_arm` は同じ順序で計算する)。
 
-use super::kernel::{BLOCK, GeluTable, Packed, gelu_one, round_i8};
+use super::kernel::{BLOCK, GeluTable, Packed, exp_neg, gelu_one, round_i8};
 
 /// 行列に入れるベクトルの 1 要素。値は [-127, 127]。
 ///
@@ -104,6 +104,27 @@ pub(crate) fn add_scaled(out: &mut [f32], value: &[f32], weight: f32) {
     }
     for (o, &v) in or.iter_mut().zip(vr) {
         *o += weight * v;
+    }
+}
+
+/// `out[j] = query · (rows の j * stride 番目からの query.len() 要素)`。内積は `dot_f` と同じ足し方
+pub(crate) fn dots(query: &[f32], rows: &[f32], stride: usize, out: &mut [f32]) {
+    for (j, o) in out.iter_mut().enumerate() {
+        *o = dot_f(query, &rows[j * stride..j * stride + query.len()]);
+    }
+}
+
+/// `out[i] += weights[j] * (rows の j * stride + i 番目)` を、j の小さい順に足す
+pub(crate) fn mix(out: &mut [f32], rows: &[f32], stride: usize, weights: &[f32]) {
+    for (j, &w) in weights.iter().enumerate() {
+        add_scaled(out, &rows[j * stride..j * stride + out.len()], w);
+    }
+}
+
+/// `v[j] = exp(v[j] - mx)`
+pub(crate) fn exp_sub(v: &mut [f32], mx: f32) {
+    for x in v.iter_mut() {
+        *x = exp_neg(*x - mx);
     }
 }
 

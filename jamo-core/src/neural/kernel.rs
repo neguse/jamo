@@ -13,12 +13,18 @@ pub(crate) const MAGIC: f32 = 12_582_912.0;
 
 #[cfg(all(target_arch = "arm", feature = "neon"))]
 pub(crate) use super::kernel_arm::{
-    Act, add_scaled, argmax, dot_f, gelu, mul_packed, normalize, quantize,
+    Act, add_scaled, argmax, dots, exp_sub, gelu, mix, mul_packed, normalize, quantize,
 };
 #[cfg(not(all(target_arch = "arm", feature = "neon")))]
 pub(crate) use super::kernel_plain::{
-    Act, add_scaled, argmax, dot_f, gelu, mul_packed, normalize, quantize,
+    Act, add_scaled, argmax, dots, exp_sub, gelu, mix, mul_packed, normalize, quantize,
 };
+
+// 1 組の内積。推論は `dots` を通して使い、名前で呼ぶのはテストだけ
+#[cfg(all(test, target_arch = "arm", feature = "neon"))]
+pub(crate) use super::kernel_arm::dot_f;
+#[cfg(all(test, not(all(target_arch = "arm", feature = "neon"))))]
+pub(crate) use super::kernel_plain::dot_f;
 
 /// 行列のうち、4 行ずつ詰めた部分。
 ///
@@ -46,32 +52,43 @@ pub(crate) fn round_i8(v: f32) -> i8 {
     n.clamp(-127, 127) as i8
 }
 
+/// exp に入れる値の下限。これより小さい値と NaN は、ここに丸める
+pub(crate) const EXP_LOW: f32 = -87.0;
+/// ln 2 を 2 つに分けたもの (上の桁、残り)
+#[allow(clippy::excessive_precision)]
+pub(crate) const EXP_LN2: [f32; 2] = [0.693359375, -2.12194440e-4];
+/// exp の多項式の係数 (次数の高い順)
+#[allow(clippy::excessive_precision)]
+pub(crate) const EXP_POLY: [f32; 6] = [
+    1.9875691500e-4,
+    1.3981999507e-3,
+    8.3334519073e-3,
+    4.1665795894e-2,
+    1.6666665459e-1,
+    5.0000001201e-1,
+];
+
 /// `x <= 0` の exp。2^n × 多項式 (単精度の Cephes の形)
 #[inline]
-#[allow(clippy::excessive_precision)]
-fn exp_neg(x: f32) -> f32 {
-    let x = if x > -87.0 { x } else { -87.0 };
+pub(crate) fn exp_neg(x: f32) -> f32 {
+    let x = if x > EXP_LOW { x } else { EXP_LOW };
     let n = ((x * std::f32::consts::LOG2_E + MAGIC).to_bits() as i32)
         .wrapping_sub(MAGIC.to_bits() as i32)
         .clamp(-126, 0);
     let f = n as f32;
-    let x = x - f * 0.693359375;
-    let x = x - f * -2.12194440e-4;
-    let mut y = 1.9875691500e-4f32;
-    y = 1.3981999507e-3 + y * x;
-    y = 8.3334519073e-3 + y * x;
-    y = 4.1665795894e-2 + y * x;
-    y = 1.6666665459e-1 + y * x;
-    y = 5.0000001201e-1 + y * x;
+    let x = x - f * EXP_LN2[0];
+    let x = x - f * EXP_LN2[1];
+    let mut y = EXP_POLY[0];
+    for c in &EXP_POLY[1..] {
+        y = c + y * x;
+    }
     y = (x + 1.0) + y * (x * x);
     y * f32::from_bits(((n + 127) as u32) << 23)
 }
 
-/// `v[j] = exp(v[j] - mx)` にして、その和を返す (`mx` は `v` の最大値)
+/// `v[j] = exp(v[j] - mx)` にして、その和を返す (`mx` は `v` の最大値)。和は先頭から順に足す
 pub(crate) fn exp_shifted(v: &mut [f32], mx: f32) -> f32 {
-    for x in v.iter_mut() {
-        *x = exp_neg(*x - mx);
-    }
+    exp_sub(v, mx);
     let mut sum = 0.0;
     for &x in v.iter() {
         sum += x;

@@ -15,7 +15,10 @@
 
 use core::arch::asm;
 
-use super::kernel::{BLOCK, GELU_TOP, GeluTable, MAGIC, Packed, gelu_one, round_i8};
+use super::kernel::{
+    BLOCK, EXP_LN2, EXP_LOW, EXP_POLY, GELU_TOP, GeluTable, MAGIC, Packed, exp_neg, gelu_one,
+    round_i8,
+};
 
 /// 行列に入れるベクトルの 1 要素。値は [-127, 127]。手で書いた内積は 8 bit のまま読む
 pub(crate) type Act = i8;
@@ -315,6 +318,209 @@ pub(crate) fn add_scaled(out: &mut [f32], value: &[f32], weight: f32) {
     }
     for (o, &v) in out[head..n].iter_mut().zip(&value[head..n]) {
         *o += weight * v;
+    }
+}
+
+/// `out[j] = query · (rows の j * stride 番目からの query.len() 要素)`。内積は `dot_f` と同じ足し方
+pub(crate) fn dots(query: &[f32], rows: &[f32], stride: usize, out: &mut [f32]) {
+    let (len, n) = (query.len(), out.len());
+    if n == 0 {
+        return;
+    }
+    let rows = &rows[..(n - 1) * stride + len];
+    if len == 0 || !len.is_multiple_of(8) {
+        for (j, o) in out.iter_mut().enumerate() {
+            *o = dot_f(query, &rows[j * stride..j * stride + len]);
+        }
+        return;
+    }
+    // SAFETY: 外のループは n 周する。
+    // 1 周で、内のループが query の len 要素と、rows の j * stride 番目からの len 要素を 32 バイトずつ読み (len は 8 の倍数)、out に 4 バイト書く。
+    // rows は (n - 1) * stride + len 要素、out は n 要素あるので、触る範囲は全てスライスの中に収まる。
+    unsafe {
+        asm!(
+            "2:",
+            "vmov.i32 q8, #0",
+            "mov {a}, {q}",
+            "mov {b}, {r}",
+            "mov {c}, {len}",
+            "3:",
+            "vld1.32 {{d0-d3}}, [{a}]!",
+            "vld1.32 {{d4-d7}}, [{b}]!",
+            "subs {c}, {c}, #8",
+            // 積を丸めてから足す (積和をまとめて丸める vfma ではない)。
+            // 4 要素ずつ同じレジスタへ順に足すので、`dot_f` と同じ足し方になる
+            "vmla.f32 q8, q0, q2",
+            "vmla.f32 q8, q1, q3",
+            "bgt 3b",
+            "vpadd.f32 d16, d16, d17",
+            "add {r}, {r}, {stride}",
+            "vpadd.f32 d0, d16, d16",
+            "subs {n}, {n}, #1",
+            "vst1.32 {{d0[0]}}, [{o}]!",
+            "bgt 2b",
+            q = in(reg) query.as_ptr(),
+            r = inout(reg) rows.as_ptr() => _,
+            stride = in(reg) 4 * stride,
+            len = in(reg) len,
+            o = inout(reg) out.as_mut_ptr() => _,
+            n = inout(reg) n => _,
+            a = out(reg) _,
+            b = out(reg) _,
+            c = out(reg) _,
+            out("d0") _, out("d1") _, out("d2") _, out("d3") _,
+            out("d4") _, out("d5") _, out("d6") _, out("d7") _,
+            out("d16") _, out("d17") _,
+            options(nostack),
+        );
+    }
+}
+
+/// `out[i] += weights[j] * (rows の j * stride + i 番目)` を、j の小さい順に足す
+pub(crate) fn mix(out: &mut [f32], rows: &[f32], stride: usize, weights: &[f32]) {
+    let (len, n) = (out.len(), weights.len());
+    if n == 0 {
+        return;
+    }
+    let rows = &rows[..(n - 1) * stride + len];
+    if len == 0 || !len.is_multiple_of(8) {
+        for (j, &w) in weights.iter().enumerate() {
+            add_scaled(out, &rows[j * stride..j * stride + len], w);
+        }
+        return;
+    }
+    // SAFETY: 外のループは n 周する。
+    // 1 周で、weights から 4 バイト読み、内のループが rows の j * stride 番目からの len 要素を読んで、out の len 要素を読んで書く (32 バイトずつ、len は 8 の倍数)。
+    // rows は (n - 1) * stride + len 要素、weights は n 要素あるので、触る範囲は全てスライスの中に収まる。
+    // out は &mut なので他と重ならない。
+    unsafe {
+        asm!(
+            "2:",
+            "vld1.32 {{d4[], d5[]}}, [{w}]!",
+            "mov {a}, {o}",
+            "mov {b}, {r}",
+            "mov {c}, {len}",
+            "3:",
+            "vld1.32 {{d0-d3}}, [{b}]!",
+            "vld1.32 {{d16-d19}}, [{a}]",
+            "subs {c}, {c}, #8",
+            // 積を丸めてから足す (積和をまとめて丸める vfma ではない)
+            "vmla.f32 q8, q0, q2",
+            "vmla.f32 q9, q1, q2",
+            "vst1.32 {{d16-d19}}, [{a}]!",
+            "bgt 3b",
+            "add {r}, {r}, {stride}",
+            "subs {n}, {n}, #1",
+            "bgt 2b",
+            o = in(reg) out.as_mut_ptr(),
+            r = inout(reg) rows.as_ptr() => _,
+            stride = in(reg) 4 * stride,
+            len = in(reg) len,
+            w = inout(reg) weights.as_ptr() => _,
+            n = inout(reg) n => _,
+            a = out(reg) _,
+            b = out(reg) _,
+            c = out(reg) _,
+            out("d0") _, out("d1") _, out("d2") _, out("d3") _, out("d4") _, out("d5") _,
+            out("d16") _, out("d17") _, out("d18") _, out("d19") _,
+            options(nostack),
+        );
+    }
+}
+
+/// `v[j] = exp(v[j] - mx)`。`kernel::exp_neg` と同じ式を 4 つずつ計算する
+pub(crate) fn exp_sub(v: &mut [f32], mx: f32) {
+    let head = v.len() & !3;
+    if head > 0 {
+        // ループの前にレジスタ (q4〜q15) へ読む定数 12 個と、ループの中で読む多項式の最後の係数
+        let table = [
+            mx,
+            EXP_LOW,
+            std::f32::consts::LOG2_E,
+            MAGIC,
+            EXP_POLY[4],
+            EXP_LN2[0],
+            EXP_LN2[1],
+            EXP_POLY[0],
+            EXP_POLY[1],
+            EXP_POLY[2],
+            1.0,
+            EXP_POLY[3],
+            EXP_POLY[5],
+        ];
+        // SAFETY: ループは 1 周で v の 16 バイトを読んで書き、head / 4 周する。
+        // head は v.len() を超えない 4 の倍数なので、触る範囲はスライスの中に収まる。
+        // table は 13 要素の中を読むだけ。
+        unsafe {
+            asm!(
+                "vld1.32 {{d8[], d9[]}}, [{t}]!",
+                "vld1.32 {{d10[], d11[]}}, [{t}]!",
+                "vld1.32 {{d12[], d13[]}}, [{t}]!",
+                "vld1.32 {{d14[], d15[]}}, [{t}]!",
+                "vld1.32 {{d16[], d17[]}}, [{t}]!",
+                "vld1.32 {{d18[], d19[]}}, [{t}]!",
+                "vld1.32 {{d20[], d21[]}}, [{t}]!",
+                "vld1.32 {{d22[], d23[]}}, [{t}]!",
+                "vld1.32 {{d24[], d25[]}}, [{t}]!",
+                "vld1.32 {{d26[], d27[]}}, [{t}]!",
+                "vld1.32 {{d28[], d29[]}}, [{t}]!",
+                "vld1.32 {{d30[], d31[]}}, [{t}]!",
+                "2:",
+                "vld1.32 {{d0-d1}}, [{v}]",
+                "vsub.f32 q0, q0, q4",
+                // 下限より大きいときだけ残す (NaN は下限になる)
+                "vcgt.f32 q1, q0, q5",
+                "vbsl q1, q0, q5",
+                // n = x / ln 2 を丸めた整数。足した結果のビットから MAGIC のビットを引く。
+                // x は下限以上なので n は -126 以上。上は 0 で止める
+                "vmul.f32 q2, q1, q6",
+                "vadd.f32 q2, q2, q7",
+                "vsub.i32 q2, q2, q7",
+                "vmov.i32 q3, #0",
+                "vmin.s32 q2, q2, q3",
+                "vcvt.f32.s32 q3, q2",
+                // x から n ln 2 を引く。積を丸めてから引く (まとめて丸める vfms ではない)
+                "vmls.f32 q1, q3, q9",
+                "vmls.f32 q1, q3, q10",
+                "vmul.f32 q0, q11, q1",
+                "vadd.f32 q0, q0, q12",
+                "vmul.f32 q0, q0, q1",
+                "vadd.f32 q0, q0, q13",
+                "vmul.f32 q0, q0, q1",
+                "vadd.f32 q0, q0, q15",
+                "vmul.f32 q0, q0, q1",
+                "vadd.f32 q0, q0, q8",
+                "vld1.32 {{d6[], d7[]}}, [{t}]",
+                "vmul.f32 q0, q0, q1",
+                "vadd.f32 q0, q0, q3",
+                "vmul.f32 q3, q1, q1",
+                "vadd.f32 q1, q1, q14",
+                "vmul.f32 q0, q0, q3",
+                // 2^n は、n を指数の位置へずらして 1.0 のビットに足したもの
+                "vshl.i32 q2, q2, #23",
+                "vadd.f32 q0, q1, q0",
+                "vadd.i32 q2, q2, q14",
+                "subs {n}, {n}, #4",
+                "vmul.f32 q0, q0, q2",
+                "vst1.32 {{d0-d1}}, [{v}]!",
+                "bgt 2b",
+                t = inout(reg) table.as_ptr() => _,
+                v = inout(reg) v.as_mut_ptr() => _,
+                n = inout(reg) head => _,
+                out("d0") _, out("d1") _, out("d2") _, out("d3") _,
+                out("d4") _, out("d5") _, out("d6") _, out("d7") _,
+                out("d8") _, out("d9") _, out("d10") _, out("d11") _,
+                out("d12") _, out("d13") _, out("d14") _, out("d15") _,
+                out("d16") _, out("d17") _, out("d18") _, out("d19") _,
+                out("d20") _, out("d21") _, out("d22") _, out("d23") _,
+                out("d24") _, out("d25") _, out("d26") _, out("d27") _,
+                out("d28") _, out("d29") _, out("d30") _, out("d31") _,
+                options(nostack),
+            );
+        }
+    }
+    for x in v[head..].iter_mut() {
+        *x = exp_neg(*x - mx);
     }
 }
 
