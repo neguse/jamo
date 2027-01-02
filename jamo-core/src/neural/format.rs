@@ -13,6 +13,7 @@
 //! ほかは 4 行ずつ、32 列ごとに (行 0 の 32 列、行 1、行 2、行 3) と交互に並べ、4 行に満たない残りの行はそのまま後ろに続ける。
 
 use std::io;
+use std::ops::Range;
 
 pub(crate) const MAGIC: &[u8; 4] = b"JAMN";
 pub const VERSION: u32 = 1;
@@ -167,6 +168,20 @@ pub(crate) struct Mat {
 impl Mat {
     pub(crate) fn len(&self) -> usize {
         self.rows * self.cols
+    }
+
+    /// 行 `rows` だけの行列。
+    ///
+    /// 重みは 4 行ずつ詰めてあるので、始まりと終わりは 4 の倍数 (終わりは行列の最後でもよい)。
+    pub(crate) fn rows(&self, rows: Range<usize>) -> Mat {
+        debug_assert!(rows.start.is_multiple_of(4));
+        debug_assert!(rows.end.is_multiple_of(4) || rows.end == self.rows);
+        Mat {
+            rows: rows.end - rows.start,
+            cols: self.cols,
+            scale: self.scale + 4 * rows.start,
+            q: self.q + rows.start * self.cols,
+        }
     }
 }
 

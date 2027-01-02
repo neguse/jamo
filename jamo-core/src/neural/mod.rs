@@ -431,25 +431,39 @@ impl Model {
         }
     }
 
-    /// `w.hs` の先頭 `n` 個の入力ベクトル (位置 `t0` から) を全ての層に通す。
-    /// key と value をキャッシュに足し、`w.hs` に最後の正規化の前の出力を残す。
+    /// `w.hs` の先頭 `n` 個の入力ベクトル (位置 `t0` から) を層に通す。
+    /// key と value をキャッシュに足し、`w.hs` の最後の位置 (`n - 1` 番目) に、最後の正規化の前の出力を残す。
+    ///
+    /// 最後の層の出力を使うのは最後の位置だけなので、ほかの位置は最後の層で key と value だけ計算する (後の位置の注意が読む)。
     fn forward(&self, w: &mut Work, n: usize, t0: usize) {
         let s = &self.shape;
         let (d, wide, dh) = (s.d, s.ratio * s.d, s.d / s.heads);
         let inv = 1.0 / (dh as f32).sqrt();
         for (l, (f, m)) in self.layers.iter().zip(&self.layout.layer_mats).enumerate() {
+            // この層で出力まで計算する最初の位置
+            let first = if l + 1 == s.layers { n - 1 } else { 0 };
             for t in 0..n {
                 layernorm(&w.hs[t * d..(t + 1) * d], &f.n1w, &f.n1b, &mut w.tmp[..d]);
                 w.xs[t] = quantize(&w.tmp[..d], &mut w.xq[t * d..(t + 1) * d]);
             }
-            self.matmul(&m.qkv, &w.xq, &w.xs[..n], None, &mut w.qkv, 3 * d);
+            // 行列の行は query、key、value の順
+            let (query, key_value) = (m.qkv.rows(0..d), m.qkv.rows(d..3 * d));
+            self.matmul(&key_value, &w.xq, &w.xs[..n], None, &mut w.qkv[d..], 3 * d);
+            self.matmul(
+                &query,
+                &w.xq[first * d..],
+                &w.xs[first..n],
+                None,
+                &mut w.qkv[first * 3 * d..],
+                3 * d,
+            );
             let (kc, vc) = (&mut w.kc[l], &mut w.vc[l]);
             for t in 0..n {
                 let (p, row) = (t0 + t, &w.qkv[t * 3 * d..(t + 1) * 3 * d]);
                 kc[p * d..(p + 1) * d].copy_from_slice(&row[d..2 * d]);
                 vc[p * d..(p + 1) * d].copy_from_slice(&row[2 * d..]);
             }
-            for t in 0..n {
+            for t in first..n {
                 let p = t0 + t;
                 for k in 0..s.heads {
                     let query = &w.qkv[t * 3 * d + k * dh..t * 3 * d + (k + 1) * dh];
@@ -471,20 +485,23 @@ impl Model {
                 }
                 w.xs[t] = quantize(&w.att, &mut w.xq[t * d..(t + 1) * d]);
             }
-            self.matmul(&m.o, &w.xq, &w.xs[..n], None, &mut w.ys, d);
-            add_scaled(&mut w.hs[..n * d], &w.ys[..n * d], 1.0);
-            for t in 0..n {
+            let (xq, xs) = (&w.xq[first * d..], &w.xs[first..n]);
+            self.matmul(&m.o, xq, xs, None, &mut w.ys[first * d..], d);
+            add_scaled(&mut w.hs[first * d..n * d], &w.ys[first * d..n * d], 1.0);
+            for t in first..n {
                 layernorm(&w.hs[t * d..(t + 1) * d], &f.n2w, &f.n2b, &mut w.tmp[..d]);
                 w.xs[t] = quantize(&w.tmp[..d], &mut w.xq[t * d..(t + 1) * d]);
             }
-            self.matmul(&m.f1, &w.xq, &w.xs[..n], Some(&f.f1b), &mut w.us, wide);
-            for t in 0..n {
+            let (xq, xs) = (&w.xq[first * d..], &w.xs[first..n]);
+            self.matmul(&m.f1, xq, xs, Some(&f.f1b), &mut w.us[first * wide..], wide);
+            for t in first..n {
                 let u = &mut w.us[t * wide..(t + 1) * wide];
                 gelu(u, &self.gelu);
                 w.xs[t] = quantize(u, &mut w.xq[t * wide..(t + 1) * wide]);
             }
-            self.matmul(&m.f2, &w.xq, &w.xs[..n], Some(&f.f2b), &mut w.ys, d);
-            add_scaled(&mut w.hs[..n * d], &w.ys[..n * d], 1.0);
+            let (xq, xs) = (&w.xq[first * wide..], &w.xs[first..n]);
+            self.matmul(&m.f2, xq, xs, Some(&f.f2b), &mut w.ys[first * d..], d);
+            add_scaled(&mut w.hs[first * d..n * d], &w.ys[first * d..n * d], 1.0);
         }
     }
 

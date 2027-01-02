@@ -649,7 +649,7 @@ fn test_batched_prompt_equals_one_position_at_a_time() {
         for (len, seed) in [(4, 1), (9, 2), (27, 3)] {
             let p = random_prompt(&s, len, seed);
             let states = run_one_by_one(&m, &mut v, &p);
-            // まとめて通しても、全ての位置の出力と key / value が 1 ビットも違わない
+            // まとめて通しても、最後の位置の出力と、全ての位置の key / value が 1 ビットも違わない
             w.seq.clear();
             w.seq.extend_from_slice(&p.ids);
             for t in 0..len {
@@ -663,7 +663,12 @@ fn test_batched_prompt_equals_one_position_at_a_time() {
             }
             m.forward(&mut w, len, 0);
             let bits = |x: &[f32]| x.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
-            assert_eq!(bits(&w.hs[..len * s.d]), bits(&states), "{s:?} len {len}");
+            let last = (len - 1) * s.d..len * s.d;
+            assert_eq!(
+                bits(&w.hs[last.clone()]),
+                bits(&states[last]),
+                "{s:?} len {len}"
+            );
             for l in 0..s.layers {
                 assert_eq!(bits(&w.kc[l][..len * s.d]), bits(&v.kc[l][..len * s.d]));
                 assert_eq!(bits(&w.vc[l][..len * s.d]), bits(&v.vc[l][..len * s.d]));
