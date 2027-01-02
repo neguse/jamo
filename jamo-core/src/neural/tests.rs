@@ -141,13 +141,52 @@ fn test_dot4_equals_plain_sum() {
             }
         }
         let expected: [i32; 4] = std::array::from_fn(|k| dot_plain(&rows[k], &x));
-        assert_eq!(dot4(&g, &x), expected, "round {round}");
+        assert_eq!(dot4(&g, &x), expected.map(|v| v as f32), "round {round}");
         let slow: i32 = rows[0]
             .iter()
             .zip(&x)
             .map(|(&w, &v)| w as i8 as i32 * v as i32)
             .sum();
         assert_eq!(expected[0], slow);
+    }
+}
+
+/// [-1, 1) の f32
+fn unit(rng: &mut Lcg) -> f32 {
+    rng.byte(false) as f32 / 128.0
+}
+
+#[test]
+fn test_dot_f_adds_four_running_sums() {
+    let mut rng = Lcg(777);
+    for n in [0, 1, 3, 4, 5, 47, 48, 50, 192] {
+        let a: Vec<f32> = (0..n).map(|_| unit(&mut rng) * 3.0).collect();
+        let b: Vec<f32> = (0..n).map(|_| unit(&mut rng) * 5.0).collect();
+        let mut lanes = [0f32; 4];
+        for i in 0..n / 4 * 4 {
+            lanes[i % 4] += a[i] * b[i];
+        }
+        let mut expected = (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]);
+        for i in n / 4 * 4..n {
+            expected += a[i] * b[i];
+        }
+        assert_eq!(dot_f(&a, &b).to_bits(), expected.to_bits(), "n = {n}");
+    }
+}
+
+#[test]
+fn test_add_scaled_adds_each_product() {
+    let mut rng = Lcg(778);
+    for n in [0, 1, 3, 4, 5, 47, 48, 50, 192] {
+        let value: Vec<f32> = (0..n).map(|_| unit(&mut rng) * 3.0).collect();
+        let start: Vec<f32> = (0..n).map(|_| unit(&mut rng) * 5.0).collect();
+        let weight = unit(&mut rng);
+        let mut out = start.clone();
+        add_scaled(&mut out, &value, weight);
+        for i in 0..n {
+            let expected = start[i] + weight * value[i];
+            assert_eq!(out[i].to_bits(), expected.to_bits(), "n = {n}, i = {i}");
+        }
     }
 }
 
@@ -226,7 +265,6 @@ fn test_gelu_matches_known_values() {
         );
     }
     let table = gelu_table();
-    assert_eq!(table.len(), 2 * (GELU_N + 1));
     let mut x = -9.0f32;
     let mut worst = 0.0f64;
     while x <= 9.0 {
@@ -238,7 +276,7 @@ fn test_gelu_matches_known_values() {
     assert!(worst < 1e-5, "worst absolute error {worst}");
     let mut v = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 100.0, -100.0];
     gelu(&mut v, &table);
-    assert_eq!(v[1..4], [f32::INFINITY, table[0], 100.0]);
+    assert_eq!(v[1..4], [f32::INFINITY, table[0][0], 100.0]);
 }
 
 #[test]

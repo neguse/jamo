@@ -29,6 +29,33 @@ jobs:
       - name: test
         run: cargo test
 
+  arm:
+    # 32 bit ARM (NEON) 向けの手書きの内積は、他のジョブではコンパイルされない
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_RUNNER: qemu-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: armv7-unknown-linux-musleabihf
+      - uses: Swatinem/rust-cache@v2
+      - name: install qemu
+        run: sudo apt-get update && sudo apt-get install -y qemu-user
+      - name: clippy (NEON)
+        run: cargo clippy -p jamo-core --features neon --target armv7-unknown-linux-musleabihf -- -D warnings
+        env:
+          RUSTFLAGS: -C target-cpu=cortex-a7 -C linker=rust-lld
+      - name: test neural (NEON)
+        run: cargo test -p jamo-core --lib --features neon --target armv7-unknown-linux-musleabihf neural
+        env:
+          RUSTFLAGS: -C target-cpu=cortex-a7 -C linker=rust-lld
+      - name: test neural (NEON なし)
+        run: cargo test -p jamo-core --lib --target armv7-unknown-linux-musleabihf neural
+        env:
+          RUSTFLAGS: -C linker=rust-lld
+
   windows-build:
     runs-on: windows-latest
     steps:

@@ -495,7 +495,8 @@ jamo が省メモリ・高速で精度同等以上であること。結果は do
 | T220 ✓ | 候補を入力に取る小型変換モデルの作り方と実測 | `scripts/neural/`、doc/neural.md |
 | T221 ✓ | SDOT の無い ARM 向けの 8 bit 実行と、命令数での速さの確認 | `scripts/neural/infer_neon.c`、doc/neural.md |
 | T222 ✓ | jamo-core の 8 bit 推論とモデルファイル | `jamo-core/src/neural/`、`jamo model build / info / run` |
-| T223 | 32 bit ARM (NEON) 向けの内積 | Cortex-A7 向けビルドの命令数を `infer_neon.c` 並みにする |
+| T223 ✓ | 32 bit ARM (NEON) 向けの内積 | `jamo-core/src/neural/kernel_arm.rs`、cargo の `neon` feature、CI の `arm` ジョブ |
+| T226 | 32 bit ARM の残りの f32 の計算 | 8 bit への丸め、GELU、正規化、行列積の後の倍率と bias。Cortex-A7 向けビルドの命令数を `infer_neon.c` 並みにする |
 | T224 | 変換への組み込み | モデルの出力を各文節の第 1 候補にする (Session、C API、`jamo convert`) |
 | T225 | fcitx5 からモデルを使う | 辞書と同じ場所のモデルファイルを読む |
 
